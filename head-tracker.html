@@ -55,7 +55,7 @@
       display: none;
     }
   </style>
-  <h1>클럽헤드 추적 시험판 · 움직임 분석 2판</h1>
+  <h1>클럽헤드 추적 시험판 · 헤드 검출 3판</h1>
   <input id="file" type="file" accept="video/*" />
   <p>
     헤드가 선명한 시점을 고르고 헤드 중심을 탭하세요. 놓친 구간 뒤에 기준점을 더
@@ -83,6 +83,8 @@
     노란 점은 직접 지정한 기준점, 초록 실선은 영상에서 찾은 후보, 점선은 짧은
     추정 구간입니다. 궤적을 탭하면 해당 시점으로 이동합니다.
   </p>
+  <p>첫 실행 시 모델 약 40MB를 받습니다. 영상은 기기에서 분석합니다. <a href="https://github.com/nishsm/golf-club-detection-swingtrace">SwingTrace · AGPL-3.0</a></p>
+  <script src="head-network.js"></script>
   <script>
     "use strict";
     const el = (id) => document.getElementById(id),
@@ -503,13 +505,14 @@
     async function scanMotion(n) {
       const lag = 3,
         ring = new Array(2 * lag + 1),
-        groups = new Array(n);
+        groups = new Array(n), boxes=new Array(n);
       const w = small.width,
         h = small.height;
       for (let i = 0; i < n; i++) {
-        if (i % 10 === 0) state("움직임 분석 중 · " + i + " / " + n);
+        state("헤드·샤프트 분석 중 · " + (i+1) + " / " + n);
         await seek(stamp(i));
         sc.drawImage(v, 0, 0, w, h);
+        boxes[i]=await clubDetector.detect(v);
         ring[i % ring.length] = gray(sc.getImageData(0, 0, w, h).data, w, h);
         if (i >= 2 * lag)
           groups[i - lag] = movingHeads(
@@ -520,7 +523,27 @@
             h,
           );
       }
-      return selectMotion(groups, w, h, c.width / w, c.height / h);
+      const motion=selectMotion(groups,w,h,c.width/w,c.height/h);
+      const verified=new Set();
+      for(let i=0;i<n;i++){
+        const head=boxes[i][1],p=motion[i];
+        if(head && head.conf>.35 && p && Math.hypot(head.x-p.x,head.y-p.y)<Math.max(head.w,head.h))verified.add(p.segment);
+      }
+      return boxes.map(([shaft,head,hand],i)=>{
+        if(head && head.conf>.22 && head.x>=0 && head.y>=0 && head.x<c.width && head.y<c.height)
+          return {x:head.x,y:head.y,kind:'검출 후보',source:'head'};
+        const p=motion[i];
+        if(!p||!verified.has(p.segment))return null;
+        if(hand && Math.hypot(p.x-hand.x,p.y-hand.y)<Math.max(hand.w,hand.h)*1.5)return null;
+        if(shaft && hand && shaft.conf>.35){
+          const ends=[-1,1].flatMap(x=>[-1,1].map(y=>({x:shaft.x+x*shaft.w/2,y:shaft.y+y*shaft.h/2})));
+          ends.sort((a,b)=>Math.hypot(b.x-hand.x,b.y-hand.y)-Math.hypot(a.x-hand.x,a.y-hand.y));
+          if(Math.hypot(ends[0].x-p.x,ends[0].y-p.y)<Math.max(c.width,c.height)*.04)return p;
+        }
+        for(let j=Math.max(0,i-3);j<=Math.min(n-1,i+3);j++)
+          if(boxes[j][1]?.conf>.28 && motion[j]?.segment===p.segment && Math.hypot(motion[j].x-boxes[j][1].x,motion[j].y-boxes[j][1].y)<Math.max(c.width,c.height)*.035)return p;
+        return null;
+      });
     }
     async function track(start, end, dir, out) {
       const seed = anchors.get(start),
@@ -650,6 +673,7 @@
         reverse = [];
       rows = [];
       try {
+        state("모델 준비 중");await clubDetector.prepare();
         const motion = await scanMotion(n);
         for (let j = 0; j < keys.length; j++) {
           const i = keys[j];
@@ -664,6 +688,7 @@
         rows = Array.from({ length: n }, (_, i) => {
           if (anchors.has(i)) return anchors.get(i);
           if (motion[i]) return motion[i];
+          if(!keys.some(j=>Math.abs(j-i)<=5))return null;
           const a = forward[i],
             b = reverse[i];
           if (a && b && Math.hypot(a.x - b.x, a.y - b.y) > c.width * 0.016)
