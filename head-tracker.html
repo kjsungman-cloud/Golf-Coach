@@ -362,8 +362,10 @@
         dx = 0,
         dy = 0,
         last = { x: seed.x * k, y: seed.y * k },
-        miss = 0;
+        miss = 0,
+        moving = start > 0;
       for (let i = start; dir * (end - i) >= 0; i += dir) {
+        if (i % 10 === 0) state("분석 중 · 샘플 " + i);
         await seek(stamp(i));
         sc.drawImage(v, 0, 0, w, h);
         const a = gray(sc.getImageData(0, 0, w, h).data, w, h);
@@ -416,7 +418,10 @@
         if (p) p = find(a, w, h, ref, p.x, p.y, 4, 1, 2);
         // After a jump, a static look-alike in the background is weak evidence.
         let changed = 0;
-        if (p && (wide || Math.hypot(p.x - last.x, p.y - last.y) > 8)) {
+        if (
+          p &&
+          (moving || wide || Math.hypot(p.x - last.x, p.y - last.y) > 8)
+        ) {
           for (let y = -3; y <= 3; y++)
             for (let x = -3; x <= 3; x++) {
               const at = (p.y + y) * w + p.x + x;
@@ -456,9 +461,9 @@
         out[i] = { x, y, kind: "검출 후보", score: Math.min(q.s, p.s) };
         dx = miss ? 0 : x * k - last.x;
         dy = miss ? 0 : y * k - last.y;
+        moving ||= Math.hypot(x - seed.x, y - seed.y) * k > 8;
         last = { x: x * k, y: y * k };
         miss = 0;
-        if (i % 10 === 0) state("분석 중 · 샘플 " + i);
       }
     }
     el("run").onclick = async () => {
