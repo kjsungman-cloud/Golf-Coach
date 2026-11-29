@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>클럽헤드 추적 시험판</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 20px auto;
+      padding: 0 16px;
+      max-width: 940px;
+      font:
+        16px/1.5 system-ui,
+        sans-serif;
+      color: #18352b;
+      background: #f6faf7;
+    }
+    h1 {
+      font-size: 24px;
+    }
+    canvas {
+      display: block;
+      max-width: 100%;
+      max-height: 62vh;
+      margin: auto;
+      background: #17251f;
+      touch-action: manipulation;
+    }
+    button,
+    input {
+      font: inherit;
+    }
+    button {
+      margin: 4px 2px;
+      padding: 7px 12px;
+      border: 1px solid #9db5a6;
+      background: white;
+      border-radius: 6px;
+    }
+    button:disabled {
+      opacity: 0.45;
+    }
+    input[type="range"] {
+      width: 100%;
+    }
+    output {
+      display: block;
+      min-height: 1.5em;
+    }
+    video {
+      display: none;
+    }
+  </style>
+  <h1>클럽헤드 추적 시험판</h1>
+  <input id="file" type="file" accept="video/*" />
+  <p>
+    헤드가 선명한 시점을 고르고 헤드 중심을 탭하세요. 놓친 구간 뒤에 기준점을 더
+    찍으면 양쪽에서 추적합니다.
+  </p>
+  <video id="video" playsinline muted preload="auto"></video
+  ><canvas id="screen" width="640" height="360"></canvas>
+  <input
+    id="time"
+    type="range"
+    min="0"
+    max="0"
+    value="0"
+    step="1"
+    disabled
+  /><output id="position"></output>
+  <label><input type="checkbox" id="zoom" />기준점 2× 확대</label>
+  <button id="mark">기준점 찍기</button
+  ><button id="remove">기준점 삭제</button
+  ><button id="run">추적 실행</button
+  ><button id="png">궤적 사진 저장</button
+  ><button id="movie">궤적 영상 저장</button>
+  <output id="status" role="status">원본 영상을 선택하세요.</output>
+  <p>
+    노란 점은 직접 지정한 기준점, 초록 실선은 영상에서 찾은 후보, 점선은 짧은
+    추정 구간입니다. 궤적을 탭하면 해당 시점으로 이동합니다.
+  </p>
+  <script>
+    "use strict";
+    const el = (id) => document.getElementById(id),
+      v = el("video"),
+      c = el("screen"),
+      ctx = c.getContext("2d"),
+      slider = el("time");
+    const small = document.createElement("canvas"),
+      sc = small.getContext("2d", { willReadFrequently: true });
+    const fine = document.createElement("canvas"),
+      fc = fine.getContext("2d", { willReadFrequently: true });
+    const hz = 30,
+      anchors = new Map();
+    let rows = [],
+      index = 0,
+      busy = false,
+      picking = true,
+      url = "",
+      ready = false,
+      serial = 0;
+    function state(msg) {
+      if (msg) el("status").textContent = msg;
+      for (const id of ["mark", "remove", "run", "png", "movie"])
+        el(id).disabled = busy || !ready;
+      el("zoom").disabled = busy || !ready;
+      el("file").disabled = busy;
+      slider.disabled = busy || !ready;
+      el("run").disabled ||= !anchors.size;
+      el("remove").disabled ||= !anchors.has(index);
+      for (const id of ["png", "movie"]) el(id).disabled ||= !rows.length;
+      el("movie").disabled ||= !window.MediaRecorder || !c.captureStream;
+    }
+    function stamp(i) {
+      return Math.min(v.duration - 0.001, (i + 0.5) / hz);
+    }
+    function seek(t) {
+      if (Math.abs(v.currentTime - t) < 0.0001 && v.readyState >= 2)
+        return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const end = () => {
+            clearTimeout(timer);
+            v.removeEventListener("seeked", done);
+          },
+          done = () => {
+            end();
+            resolve();
+          },
+          timer = setTimeout(() => {
+            end();
+            reject(Error("영상 탐색 시간 초과"));
+          }, 6000);
+        v.addEventListener("seeked", done);
+        v.currentTime = t;
+      });
+    }
+    function paint(limit = Infinity) {
+      if (!ready) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (picking && el("zoom").checked && zoomCenter) {
+        const z = zoomBox();
+        ctx.setTransform(2, 0, 0, 2, -z.x * 2, -z.y * 2);
+      }
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      const k = c.width / 900;
+      ctx.lineWidth = 3 * k;
+      for (let i = 1; i < rows.length && i <= limit; i++) {
+        const a = rows[i - 1],
+          b = rows[i];
+        if (!a || !b) continue;
+        ctx.strokeStyle = "#13db93";
+        ctx.setLineDash(
+          a.kind === "추정" || b.kind === "추정" ? [3 * k, 4 * k] : [],
+        );
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      const p = anchors.get(index) || rows[index];
+      if (p) {
+        ctx.strokeStyle = anchors.has(index) ? "#ffd04d" : "#fff";
+        ctx.lineWidth = 2 * k;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7 * k, 0, 7);
+        ctx.stroke();
+      }
+      el("position").textContent =
+        stamp(index).toFixed(3) +
+        "초 · 분석 샘플 " +
+        index +
+        " · " +
+        (anchors.has(index) ? "기준점" : p?.kind || "미확인");
+    }
+    async function go(i) {
+      zoomCenter = null;
+      const ticket = ++serial;
+      index = Number(i);
+      slider.value = index;
+      await seek(stamp(index));
+      if (ticket === serial) {
+        paint();
+        state();
+      }
+    }
+    slider.oninput = () => go(slider.value).catch((e) => state(e.message));
+    el("file").onchange = () => {
+      if (!el("file").files[0]) return;
+      ready = false;
+      anchors.clear();
+      rows = [];
+      index = 0;
+      picking = true;
+      slider.value = 0;
+      state("영상 여는 중");
+      if (url) URL.revokeObjectURL(url);
+      v.src = url = URL.createObjectURL(el("file").files[0]);
+    };
+    v.onerror = () => {
+      ready = false;
+      state("브라우저가 영상을 해독하지 못했습니다.");
+    };
+    v.onloadeddata = async () => {
+      if (ready || !Number.isFinite(v.duration)) return;
+      if (!v.videoWidth || !v.videoHeight) {
+        state(
+          "영상 화면을 해독하지 못했습니다. HEVC 지원 브라우저 또는 H.264 MP4를 사용하세요.",
+        );
+        return;
+      }
+      ready = true;
+      c.width = v.videoWidth;
+      c.height = v.videoHeight;
+      const k = Math.min(1, 640 / Math.max(c.width, c.height));
+      small.width = Math.round(c.width * k);
+      small.height = Math.round(c.height * k);
+      slider.max = Math.max(0, Math.ceil(v.duration * hz - 0.5) - 1);
+      await go(0);
+      state("헤드 중심을 탭하세요.");
+    };
+    let zoomCenter = null;
+    function zoomBox() {
+      return {
+        x: Math.max(0, Math.min(c.width / 2, zoomCenter.x - c.width / 4)),
+        y: Math.max(0, Math.min(c.height / 2, zoomCenter.y - c.height / 4)),
+      };
+    }
+    el("zoom").onchange = () => {
+      zoomCenter = null;
+      picking = true;
+      paint();
+      state("확대할 헤드 주변을 탭하세요.");
+    };
+    c.onclick = (e) => {
+      if (!ready || busy) return;
+      const b = c.getBoundingClientRect();
+      let x = ((e.clientX - b.left) * c.width) / b.width,
+        y = ((e.clientY - b.top) * c.height) / b.height;
+      if (picking && el("zoom").checked) {
+        if (!zoomCenter) {
+          zoomCenter = { x, y };
+          paint();
+          state("확대 화면에서 헤드 중심을 탭하세요.");
+          return;
+        }
+        const z = zoomBox();
+        x = z.x + x / 2;
+        y = z.y + y / 2;
+        zoomCenter = null;
+      }
+      if (picking) {
+        anchors.set(index, { x, y, kind: "기준점" });
+        rows = [];
+        picking = false;
+        paint();
+        state("기준점 저장 · 추적을 실행하세요.");
+        return;
+      }
+      let best = -1,
+        d = (24 * c.width) / b.width;
+      rows.forEach((p, i) => {
+        if (!p) return;
+        const r = Math.hypot(x - p.x, y - p.y);
+        if (r < d) {
+          best = i;
+          d = r;
+        }
+      });
+      if (best >= 0) go(best).catch((e) => state(e.message));
+    };
+    el("mark").onclick = () => {
+      picking = true;
+      state("현재 화면의 헤드 중심을 탭하세요.");
+    };
+    el("remove").onclick = () => {
+      anchors.delete(index);
+      rows = [];
+      picking = true;
+      paint();
+      state("기준점을 삭제했습니다.");
+    };
+    function gray(data, w, h) {
+      const a = new Uint8Array(w * h);
+      for (let i = 0; i < a.length; i++)
+        a[i] =
+          (77 * data[i * 4] + 150 * data[i * 4 + 1] + 29 * data[i * 4 + 2]) >>
+          8;
+      return a;
+    }
+    function patch(a, w, h, x, y, step) {
+      x = Math.round(x);
+      y = Math.round(y);
+      if (
+        x < 3 * step ||
+        x >= w - 3 * step ||
+        y < 3 * step ||
+        y >= h - 3 * step
+      )
+        return null;
+      const t = [];
+      let sum = 0;
+      for (let j = -3; j <= 3; j++)
+        for (let i = -3; i <= 3; i++) {
+          const z = a[(y + j * step) * w + x + i * step];
+          t.push(z);
+          sum += z;
+        }
+      const m = sum / 49;
+      return t.map((z) => z - m);
+    }
+    function score(a, w, x, y, t, step) {
+      let dot = 0,
+        sum = 0,
+        sq = 0,
+        j = 0;
+      for (let dy = -3; dy <= 3; dy++)
+        for (let dx = -3; dx <= 3; dx++) {
+          const z = a[(y + dy * step) * w + x + dx * step];
+          dot += t[j++] * z;
+          sum += z;
+          sq += z * z;
+        }
+      return dot / Math.sqrt(Math.max(1, sq - (sum * sum) / 49));
+    }
+    function unit(t) {
+      if (!t) return null;
+      const n = Math.hypot(...t);
+      return n < 15 ? null : t.map((x) => x / n);
+    }
+    function find(a, w, h, t, px, py, r, stride, step) {
+      let best = null;
+      const edge = 3 * step;
+      for (
+        let y = Math.max(edge, Math.round(py - r));
+        y <= Math.min(h - edge - 1, py + r);
+        y += stride
+      )
+        for (
+          let x = Math.max(edge, Math.round(px - r));
+          x <= Math.min(w - edge - 1, px + r);
+          x += stride
+        ) {
+          const s = score(a, w, x, y, t, step);
+          if (!best || s > best.s) best = { x, y, s };
+        }
+      return best;
+    }
+    async function track(start, end, dir, out) {
+      const seed = anchors.get(start),
+        w = small.width,
+        h = small.height,
+        k = w / c.width,
+        step = Math.max(1, Math.round(1 / k));
+      let previousImage,
+        ref,
+        full,
+        dx = 0,
+        dy = 0,
+        last = { x: seed.x * k, y: seed.y * k },
+        miss = 0;
+      for (let i = start; dir * (end - i) >= 0; i += dir) {
+        await seek(stamp(i));
+        sc.drawImage(v, 0, 0, w, h);
+        const a = gray(sc.getImageData(0, 0, w, h).data, w, h);
+        const before = previousImage;
+        previousImage = a;
+        if (i === start) {
+          ref = unit(patch(a, w, h, last.x, last.y, 2));
+          fine.width = fine.height = 6 * step + 1;
+          fc.drawImage(
+            v,
+            Math.round(seed.x) - 3 * step,
+            Math.round(seed.y) - 3 * step,
+            fine.width,
+            fine.height,
+            0,
+            0,
+            fine.width,
+            fine.height,
+          );
+          full = unit(
+            patch(
+              gray(
+                fc.getImageData(0, 0, fine.width, fine.height).data,
+                fine.width,
+                fine.height,
+              ),
+              fine.width,
+              fine.height,
+              3 * step,
+              3 * step,
+              step,
+            ),
+          );
+          out[i] = seed;
+          if (!ref || !full) return;
+          continue;
+        }
+        const wide = miss >= 2;
+        let p = find(
+          a,
+          w,
+          h,
+          ref,
+          wide ? w / 2 : last.x + dx,
+          wide ? h / 2 : last.y + dy,
+          wide ? Math.max(w, h) / 2 : 48,
+          wide ? 4 : 2,
+          2,
+        );
+        if (p) p = find(a, w, h, ref, p.x, p.y, 4, 1, 2);
+        // After a jump, a static look-alike in the background is weak evidence.
+        let changed = 0;
+        if (p && (wide || Math.hypot(p.x - last.x, p.y - last.y) > 8)) {
+          for (let y = -3; y <= 3; y++)
+            for (let x = -3; x <= 3; x++) {
+              const at = (p.y + y) * w + p.x + x;
+              if (Math.abs(a[at] - before[at]) > 16) changed++;
+            }
+        } else changed = 49;
+        if (!p || changed < 8 || p.s < (wide ? 0.93 : 0.81)) {
+          miss++;
+          dx = dy = 0;
+          continue;
+        }
+        const r = 6 * step + 3,
+          side = 2 * r + 1,
+          ox = Math.max(0, Math.min(c.width - side, Math.round(p.x / k) - r)),
+          oy = Math.max(0, Math.min(c.height - side, Math.round(p.y / k) - r));
+        fine.width = fine.height = side;
+        fc.drawImage(v, ox, oy, side, side, 0, 0, side, side);
+        const tile = gray(fc.getImageData(0, 0, side, side).data, side, side);
+        const q = find(
+          tile,
+          side,
+          side,
+          full,
+          p.x / k - ox,
+          p.y / k - oy,
+          3 * step,
+          1,
+          step,
+        );
+        if (!q || q.s < (wide ? 0.93 : 0.81)) {
+          miss++;
+          dx = dy = 0;
+          continue;
+        }
+        const x = ox + q.x,
+          y = oy + q.y;
+        out[i] = { x, y, kind: "검출 후보", score: Math.min(q.s, p.s) };
+        dx = miss ? 0 : x * k - last.x;
+        dy = miss ? 0 : y * k - last.y;
+        last = { x: x * k, y: y * k };
+        miss = 0;
+        if (i % 10 === 0) state("분석 중 · 샘플 " + i);
+      }
+    }
+    el("run").onclick = async () => {
+      if (!anchors.size || busy) return;
+      busy = true;
+      picking = false;
+      state("추적 중");
+      const back = index,
+        n = Number(slider.max) + 1,
+        keys = [...anchors.keys()].sort((a, b) => a - b),
+        forward = [],
+        reverse = [];
+      rows = [];
+      try {
+        for (let j = 0; j < keys.length; j++) {
+          const i = keys[j];
+          await track(i, (keys[j + 1] ?? n) - 1, 1, forward);
+          await track(i, (keys[j - 1] ?? -1) + 1, -1, reverse);
+        }
+        rows = Array.from({ length: n }, (_, i) => {
+          if (anchors.has(i)) return anchors.get(i);
+          const a = forward[i],
+            b = reverse[i];
+          if (a && b && Math.hypot(a.x - b.x, a.y - b.y) > c.width * 0.016)
+            return null;
+          return a && b ? (a.score > b.score ? a : b) : a || b || null;
+        });
+        for (let i = 1; i < n - 1; i++) {
+          const a = rows[i - 1],
+            b = rows[i + 1];
+          if (
+            !rows[i] &&
+            a &&
+            b &&
+            a.kind !== "추정" &&
+            Math.hypot(a.x - b.x, a.y - b.y) < c.width * 0.025
+          )
+            rows[i] = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, kind: "추정" };
+        }
+        await go(back);
+        state(
+          "완료 · 전체 " +
+            n +
+            "개 중 기준점 " +
+            anchors.size +
+            "개, 검출 후보 " +
+            rows.filter((p) => p?.kind === "검출 후보").length +
+            "개",
+        );
+      } catch (e) {
+        rows = [];
+        state(e.message);
+      } finally {
+        busy = false;
+        state();
+      }
+    };
+    function save(blob, name) {
+      const u = URL.createObjectURL(blob),
+        a = document.createElement("a");
+      a.href = u;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+    }
+    el("png").onclick = () => {
+      picking = false;
+      paint();
+      c.toBlob((b) => b && save(b, "clubhead.png"));
+    };
+    el("movie").onclick = async () => {
+      if (busy) return;
+      busy = true;
+      picking = false;
+      state("영상 저장 중");
+      const back = index;
+      let stream, rec, raf;
+      try {
+        await seek(0);
+        index = 0;
+        paint(0);
+        stream = c.captureStream(hz);
+        const preferred = [
+          "video/mp4",
+          "video/webm;codecs=vp9",
+          "video/webm",
+        ].find((m) => MediaRecorder.isTypeSupported(m));
+        rec = preferred
+          ? new MediaRecorder(stream, { mimeType: preferred })
+          : new MediaRecorder(stream);
+        const parts = [];
+        rec.ondataavailable = (e) => parts.push(e.data);
+        const done = new Promise((ok, no) => {
+          rec.onstop = ok;
+          rec.onerror = () => no(Error("녹화 실패"));
+        });
+        rec.start();
+        const draw = () => {
+          index = Math.max(
+            0,
+            Math.min(rows.length - 1, Math.floor(v.currentTime * hz)),
+          );
+          paint(index);
+          if (!v.ended) raf = requestAnimationFrame(draw);
+        };
+        await v.play();
+        draw();
+        await new Promise((ok, no) => {
+          const stop = () => {
+              v.removeEventListener("ended", end);
+              v.removeEventListener("error", fail);
+            },
+            end = () => {
+              stop();
+              ok();
+            },
+            fail = () => {
+              stop();
+              no(Error("영상 재생 오류"));
+            };
+          v.addEventListener("ended", end);
+          v.addEventListener("error", fail);
+          if (v.ended) end();
+        });
+        rec.stop();
+        await done;
+        save(
+          new Blob(parts, { type: rec.mimeType }),
+          "clubhead." + (rec.mimeType.includes("mp4") ? "mp4" : "webm"),
+        );
+        state("영상 저장 완료 · 무음");
+      } catch (e) {
+        state(e.message);
+      } finally {
+        cancelAnimationFrame(raf);
+        if (rec?.state === "recording") rec.stop();
+        stream?.getTracks().forEach((t) => t.stop());
+        v.pause();
+        await go(back);
+        busy = false;
+        state();
+      }
+    };
+    state();
+  </script>
+</html>
