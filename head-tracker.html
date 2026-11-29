@@ -55,7 +55,7 @@
       display: none;
     }
   </style>
-  <h1>클럽헤드 추적 시험판</h1>
+  <h1>클럽헤드 추적 시험판 · 움직임 분석 2판</h1>
   <input id="file" type="file" accept="video/*" />
   <p>
     헤드가 선명한 시점을 고르고 헤드 중심을 탭하세요. 놓친 구간 뒤에 기준점을 더
@@ -151,7 +151,15 @@
       for (let i = 1; i < rows.length && i <= limit; i++) {
         const a = rows[i - 1],
           b = rows[i];
-        if (!a || !b) continue;
+        if (
+          !a ||
+          !b ||
+          (a.source === "motion" &&
+            b.source === "motion" &&
+            a.segment !== b.segment) ||
+          Math.hypot(a.x - b.x, a.y - b.y) > Math.max(c.width, c.height) * 0.22
+        )
+          continue;
         ctx.strokeStyle = "#13db93";
         ctx.setLineDash(
           a.kind === "추정" || b.kind === "추정" ? [3 * k, 4 * k] : [],
@@ -350,6 +358,170 @@
         }
       return best;
     }
+    // Align neighboring frames on a sparse grid, limiting the influence of the golfer.
+    function backgroundShift(frame, other, w, h) {
+      let best = Infinity,
+        offset = 0;
+      for (let dy = -5; dy <= 5; dy++)
+        for (let dx = -5; dx <= 5; dx++) {
+          let cost = 0,
+            shift = dy * w + dx;
+          for (let y = 10; y < h - 10; y += 13)
+            for (let x = 10; x < w - 10; x += 13) {
+              const i = y * w + x;
+              cost += Math.min(22, Math.abs(frame[i] - other[i + shift]));
+            }
+          if (cost < best) {
+            best = cost;
+            offset = shift;
+          }
+        }
+      return offset;
+    }
+    function movingHeads(before, frame, after, w, h) {
+      const left = backgroundShift(frame, before, w, h),
+        right = backgroundShift(frame, after, w, h);
+      const stride = w + 1,
+        sum = new Uint32Array(stride * (h + 1));
+      let mx = 0,
+        my = 0,
+        mass = 0;
+      for (let y = 6; y < h - 6; y++) {
+        let line = 0;
+        for (let x = 6; x < w - 6; x++) {
+          const i = y * w + x,
+            a = frame[i] - before[i + left],
+            b = frame[i] - after[i + right];
+          const change =
+            a * b > 0
+              ? Math.max(0, Math.min(75, Math.abs(a), Math.abs(b)) - 14)
+              : 0;
+          line += change;
+          const j = (y + 1) * stride + x + 1;
+          sum[j] = sum[j - stride] + line;
+          mass += change;
+          mx += change * x;
+          my += change * y;
+        }
+      }
+      if (mass < 1200) return [];
+      mx /= mass;
+      my /= mass;
+      function box(x, y, r) {
+        const a = (y - r) * stride + x - r,
+          b = (y + r + 1) * stride + x - r;
+        return sum[b + 2 * r + 1] - sum[b] - sum[a + 2 * r + 1] + sum[a];
+      }
+      const peaks = [];
+      for (let y = 14; y < h - 14; y += 3)
+        for (let x = 14; x < w - 14; x += 3) {
+          const inner = box(x, y, 4),
+            outer = box(x, y, 8);
+          if (inner < 460) continue;
+          const separation = Math.hypot(x - mx, y - my);
+          const score =
+            (inner - 0.22 * (outer - inner)) * Math.min(2.4, separation / 38);
+          if (separation > Math.max(w, h) * 0.085 && score > 600)
+            peaks.push({ x, y, score });
+        }
+      peaks.sort((a, b) => b.score - a.score);
+      const candidates = [];
+      for (const p of peaks) {
+        if (candidates.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > 14))
+          candidates.push(p);
+        if (candidates.length === 10) break;
+      }
+      return candidates;
+    }
+    function selectMotion(groups, w, h, scaleX, scaleY) {
+      const paths = [];
+      let previous = [];
+      for (let i = 0; i < groups.length; i++) {
+        const current = [];
+        for (const p of groups[i] || []) {
+          if (p.score < 2600 || p.score < groups[i][0].score * 0.55) continue;
+          let best = {
+            p,
+            i,
+            n: 1,
+            prev: null,
+            quality: Math.log1p(p.score / 1500),
+          };
+          for (const last of previous) {
+            const dx = p.x - last.p.x,
+              dy = p.y - last.p.y,
+              speed = Math.hypot(dx, dy);
+            if (speed > 0.22 * Math.max(w, h)) continue;
+            let penalty = 0;
+            if (last.prev) {
+              const vx = last.p.x - last.prev.p.x,
+                vy = last.p.y - last.prev.p.y;
+              const acc = Math.hypot(dx - vx, dy - vy);
+              if (acc > 7 + 0.32 * (Math.hypot(vx, vy) + speed)) continue;
+              penalty = 0.035 * acc;
+            } else penalty = 0.016 * speed;
+            const quality = last.quality + Math.log1p(p.score / 1500) - penalty;
+            if (quality > best.quality)
+              best = { p, i, n: last.n + 1, prev: last, quality };
+          }
+          current.push(best);
+          if (best.n >= 5) paths.push(best);
+        }
+        previous = current;
+      }
+      const rows = Array(groups.length).fill(null);
+      paths.sort((a, b) => b.quality - a.quality);
+      for (const end of paths) {
+        const chain = [];
+        let total = 0;
+        for (let z = end; z; z = z.prev) {
+          if (rows[z.i]) break;
+          chain.push(z);
+          total += z.p.score;
+        }
+        if (chain.length < 5 || total / chain.length < 2200) continue;
+        const xs = chain.map((z) => z.p.x),
+          ys = chain.map((z) => z.p.y);
+        const extent = Math.hypot(
+          Math.max(...xs) - Math.min(...xs),
+          Math.max(...ys) - Math.min(...ys),
+        );
+        if (extent < (chain.length < 8 ? 0.14 : 0.07) * Math.max(w, h))
+          continue;
+        // Reject paths confined to a small part of the golfer; keep a gap between unrelated tracks.
+        for (const z of chain)
+          rows[z.i] = {
+            x: z.p.x * scaleX,
+            y: z.p.y * scaleY,
+            kind: "검출 후보",
+            source: "motion",
+            segment: end.i,
+          };
+      }
+      return rows;
+    }
+    async function scanMotion(n) {
+      const lag = 3,
+        ring = new Array(2 * lag + 1),
+        groups = new Array(n);
+      const w = small.width,
+        h = small.height;
+      for (let i = 0; i < n; i++) {
+        if (i % 10 === 0) state("움직임 분석 중 · " + i + " / " + n);
+        await seek(stamp(i));
+        sc.drawImage(v, 0, 0, w, h);
+        ring[i % ring.length] = gray(sc.getImageData(0, 0, w, h).data, w, h);
+        if (i >= 2 * lag)
+          groups[i - lag] = movingHeads(
+            ring[(i - 2 * lag) % ring.length],
+            ring[(i - lag) % ring.length],
+            ring[i % ring.length],
+            w,
+            h,
+          );
+      }
+      return selectMotion(groups, w, h, c.width / w, c.height / h);
+    }
     async function track(start, end, dir, out) {
       const seed = anchors.get(start),
         w = small.width,
@@ -478,13 +650,20 @@
         reverse = [];
       rows = [];
       try {
+        const motion = await scanMotion(n);
         for (let j = 0; j < keys.length; j++) {
           const i = keys[j];
-          await track(i, (keys[j + 1] ?? n) - 1, 1, forward);
-          await track(i, (keys[j - 1] ?? -1) + 1, -1, reverse);
+          await track(i, Math.min((keys[j + 1] ?? n) - 1, i + 18), 1, forward);
+          await track(
+            i,
+            Math.max((keys[j - 1] ?? -1) + 1, i - 18),
+            -1,
+            reverse,
+          );
         }
         rows = Array.from({ length: n }, (_, i) => {
           if (anchors.has(i)) return anchors.get(i);
+          if (motion[i]) return motion[i];
           const a = forward[i],
             b = reverse[i];
           if (a && b && Math.hypot(a.x - b.x, a.y - b.y) > c.width * 0.016)
@@ -499,6 +678,7 @@
             a &&
             b &&
             a.kind !== "추정" &&
+            a.segment === b.segment &&
             Math.hypot(a.x - b.x, a.y - b.y) < c.width * 0.025
           )
             rows[i] = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, kind: "추정" };
