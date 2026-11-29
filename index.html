@@ -32,9 +32,11 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;b
   <select id="view"><option value="front">정면(face-on) 촬영</option><option value="side">측면 = 후방(DTL, 테이크백 쪽) 촬영</option></select>
   <select id="club"><option value="I">아이언</option><option value="D">드라이버</option><option value="P">퍼터</option></select>
   <select id="hand"><option value="R">오른손잡이</option><option value="L">왼손잡이</option></select>
-  <label>촬영 fps <input id="fps" type="number" value="30" min="10" max="480"></label>
-  <label>분석 fps <select id="afps"><option value="30" selected>30(기본)</option><option value="60">60</option><option value="120">120</option></select></label>
+  <label>촬영 fps(실제) <input id="fps" type="number" value="30" min="10" max="480"></label>
+  <label>파일 fps <input id="ft" type="number" placeholder="자동" min="10" max="480"></label>
+  <label>분석 fps <select id="afps"><option value="30">30</option><option value="60" selected>60(권장)</option><option value="120">120</option></select></label>
   <label><input type="checkbox" id="det" checked> 정밀 발·손</label>
+  <label>궤적 끝 <select id="ctl"><option value="0">임팩트</option><option value="0.15" selected>+0.15초</option><option value="0.3">+0.3초</option><option value="0.5">+0.5초</option></select></label>
   <label>떨림 보정 <select id="flt"><option value="0">끔</option><option value="1">약</option><option value="2" selected>보통</option><option value="3">강</option></select></label>
   <button id="go" class="p">분석 시작</button>
 </div>
@@ -42,6 +44,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;b
 <div class="row">
   <button id="play">▶ 재생</button><button id="pz" class="on">🦴 포즈 ON</button>
   <button id="b3">🧊 3D 보기</button>
+  <button id="ah">📍 어드레스 헤드 지정</button>
   <button id="ct" class="on">⛳ 클럽궤적 ON</button>
   <span id="spd" class="row" style="margin:0"><button data-r="0.25">0.25x</button><button data-r="0.5" class="act">0.5x</button><button data-r="1">1.0x</button></span>
 </div>
@@ -50,7 +53,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;b
   <button id="shot" class="p">📸 스틸컷 만들기</button>
 </div>
 <div id="v3box" hidden>
-  <div class="row"><button data-y="0.5" data-p="-0.2">3D 기본</button><button data-y="0" data-p="0">정면</button><button data-y="1.5708" data-p="0">측면</button><button data-y="0" data-p="-1.5708">위에서</button><select id="m3"><option value="model">스윙 모델(권장)</option><option value="raw">AI 원본 3D</option></select><label>확대 <input type="range" id="z3" min="70" max="220" value="100"></label><label><input type="checkbox" id="ar3"> 자동 회전</label><span class="small">드래그로 회전</span></div>
+  <div class="row"><button data-y="0.5" data-p="-0.2">3D 기본</button><button data-y="0" data-p="0">정면</button><button data-y="1.5708" data-p="0">측면</button><button data-y="0" data-p="-1.5708">위에서</button><label><input type="checkbox" id="fl3"> 회전 반전</label><select id="m3"><option value="model">스윙 모델(권장)</option><option value="raw">AI 원본 3D</option></select><label>확대 <input type="range" id="z3" min="70" max="220" value="100"></label><label><input type="checkbox" id="ar3"> 자동 회전</label><span class="small">드래그로 회전</span></div>
   <canvas id="c3" style="width:100%;height:420px;background:#0d1210;border-radius:10px;touch-action:none;display:block;position:relative;pointer-events:auto;cursor:grab"></canvas>
   <div class="small">파랑=몸의 왼쪽, 주황=오른쪽, 초록 선=척추, 분홍=손 궤적, 연두=체중 이동(바닥에 투영), 흰 막대=클럽. 깊이(앞뒤)는 추정 오차가 큽니다.</div>
 </div>
@@ -64,7 +67,8 @@ const $=id=>document.getElementById(id);
 const v=$('v'),c=$('c'),ctx=c.getContext('2d'),st=$('st');
 const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task';
-let lm=null,S=null,dt=1/30,PH=null,GF=[],CT=null,LAST=null,LASTC='',W3=[],KEYS=[],MD=[];
+let AHSRC='',lm=null,S=null,dt=1/30,PH=null,GF=[],CT=null,LAST=null,LASTC='',W3=[],KEYS=[],MD=[],AHM=null,SF=1,FT=30,ROI={x:0,y:0,w:0,h:0},GW=320,GH=180;
+const dtp=()=>dt/SF;
 
 // ---------- 지식베이스: [하한,상한,허용폭,가중치, 낮을때[제목,교정,드릴], 높을때[...]] ----------
 const M=[
@@ -152,19 +156,44 @@ function zp(a,dt,mc,be){const f=oe(a,dt,mc,be),b=oe(a.slice().reverse(),dt,mc,be
 const FL={0:null,1:[4,3],2:[2.5,2],3:[1.2,1]};
 function filt(F,scale){const m=FL[+$('flt').value],out=F.map(f=>f.map(p=>p.slice()));if(!m)return out;
   const L=F[0].length,Dm=F[0][0].length;
-  for(let j=0;j<L;j++)for(let c=0;c<Dm;c++){const r=zp(F.map(f=>f[j][c]/scale),dt,m[0],m[1]);r.forEach((v,i)=>out[i][j][c]=v*scale)}
+  for(let j=0;j<L;j++)for(let c=0;c<Dm;c++){const r=zp(F.map(f=>f[j][c]/scale),dtp(),m[0],m[1]);r.forEach((v,i)=>out[i][j][c]=v*scale)}
   return out}
 const cr=(p0,p1,p2,p3,u)=>.5*(2*p1+(-p0+p2)*u+(2*p0-5*p1+4*p2-p3)*u*u+(-p0+3*p1-3*p2+p3)*u*u*u);
 
 // ---------- 분석 ----------
+async function detectFT(){
+  if(!('requestVideoFrameCallback' in v))return null;
+  try{await seek(.2);v.muted=true;const ts=[];
+    return await new Promise(res=>{let done=false;const fin=()=>{if(done)return;done=true;v.pause();const d=[];for(let i=1;i<ts.length;i++){const x=ts[i]-ts[i-1];if(x>0)d.push(x)}d.sort((p,q)=>p-q);const f=d.length>=4?1/d[d.length>>1]:null;res(f&&f>=10&&f<=500?f:null)};
+      const cb=(now,md)=>{ts.push(md.mediaTime);ts.length<11?v.requestVideoFrameCallback(cb):fin()};
+      v.requestVideoFrameCallback(cb);v.playbackRate=.25;v.play().catch(fin);setTimeout(fin,3500)})}
+  catch(e){return null}finally{v.playbackRate=rate}}
+const med=a=>{const q=a.slice().sort((x,y)=>x-y);return q[q.length>>1]};
+// 사람이 작게 찍힌 영상: 선수 주변만 잘라 고해상도로 분석 (포즈·클럽 추적 정확도 향상)
+function calcROI(boxes,vw,vh){
+  if(boxes.length<3)return{x:0,y:0,w:vw,h:vh};
+  const Hp=med(boxes.map(b=>b.y1-b.y0)),cxm=med(boxes.map(b=>b.hx)),ytop=Math.min(...boxes.map(b=>b.y0))-1.0*Hp,ybot=Math.max(...boxes.map(b=>b.y1))+.15*Hp;
+  let w=Math.min(vw,3.4*Hp),y=Math.max(0,ytop),h=Math.min(vh-y,ybot-y),x=Math.max(0,Math.min(vw-w,cxm-w/2));
+  return w*h<.8*vw*vh?{x,y,w,h}:{x:0,y:0,w:vw,h:vh}}
 async function analyze(){
-  const fps=+$('fps').value||30,tg=+$('afps').value||30,stride=Math.max(1,Math.round(fps/tg));dt=stride/fps;if(tg>fps)st.textContent='원본이 '+fps+'fps라 분석도 '+fps+'fps로 진행합니다.';
-  const n=Math.floor(v.duration/dt),vw=v.videoWidth,vh=v.videoHeight,k=Math.min(1,720/Math.max(vw,vh));
-  const cv=document.createElement('canvas');cv.width=Math.round(vw*k);cv.height=Math.round(vh*k);const cx=cv.getContext('2d');
-  await loadModel();v.pause();const raw=[],raw3=[];GF=[];const gw=320,gh=Math.round(gw*vh/vw),gc=document.createElement('canvas');gc.width=gw;gc.height=gh;const gx=gc.getContext('2d',{willReadFrequently:true});
-  for(let i=0;i<n;i++){await seek((i+.5)*dt);cx.drawImage(v,0,0,cv.width,cv.height);
-    const r=lm.detect(cv);gx.drawImage(v,0,0,gw,gh);{const id=gx.getImageData(0,0,gw,gh).data,gg=new Uint8Array(gw*gh);for(let q=0,j=0;q<id.length;q+=4,j++)gg[j]=(id[q]*77+id[q+1]*150+id[q+2]*29)>>8;GF.push(gg)}raw.push(r.landmarks&&r.landmarks[0]?r.landmarks[0].map(p=>[p.x*vw,p.y*vh]):null);raw3.push(r.worldLandmarks&&r.worldLandmarks[0]?r.worldLandmarks[0].map(p=>[p.x,p.y,p.z]):null);
-    if(i%3==0){st.textContent='포즈 추정 중 '+(i+1)+'/'+n;await new Promise(r=>setTimeout(r,0))}}
+  const rf=+$('fps').value||30,tg=+$('afps').value||30,vw=v.videoWidth,vh=v.videoHeight;
+  st.textContent='영상 프레임 속도 확인 중…';
+  const ftIn=+$('ft').value||0;FT=ftIn||await detectFT()||rf;if(FT>rf*1.05)FT=rf;SF=Math.max(1,rf/FT);
+  const stride=Math.max(1,Math.round(rf/tg));dt=stride/FT;
+  st.textContent='파일 '+Math.round(FT)+'fps · 실제 촬영 '+rf+'fps'+(SF>1.05?'(슬로모션 '+SF.toFixed(1)+'배)':'')+' · 분석 '+Math.round(rf/stride)+'fps'+(tg>rf?' (원본이 '+rf+'fps라 그 이상은 불가)':'');
+  const n=Math.floor(v.duration/dt);
+  await loadModel();v.pause();
+  const probe=document.createElement('canvas'),pk=Math.min(1,960/Math.max(vw,vh));probe.width=Math.round(vw*pk);probe.height=Math.round(vh*pk);const pcx=probe.getContext('2d'),boxes=[];
+  for(let q=0;q<9;q++){await seek(v.duration*(.1+.8*q/8));pcx.drawImage(v,0,0,probe.width,probe.height);const r=lm.detect(probe);
+    if(r.landmarks&&r.landmarks[0]){const L=r.landmarks[0],xs=L.map(p=>p.x*vw),ys=L.map(p=>p.y*vh);boxes.push({x0:Math.min(...xs),x1:Math.max(...xs),y0:Math.min(...ys),y1:Math.max(...ys),hx:(L[23].x+L[24].x)/2*vw})}}
+  ROI=calcROI(boxes,vw,vh);
+  const pz=Math.min(1.5,960/Math.max(ROI.w,ROI.h)),cv=document.createElement('canvas');cv.width=Math.round(ROI.w*pz);cv.height=Math.round(ROI.h*pz);const cx=cv.getContext('2d');
+  const raw=[],raw3=[];GF=[];GW=Math.min(640,Math.round(ROI.w));while(n*GW*Math.round(GW*ROI.h/ROI.w)>7e7&&GW>240)GW=Math.round(GW*.85);GH=Math.round(GW*ROI.h/ROI.w);
+  const gc=document.createElement('canvas');gc.width=GW;gc.height=GH;const gx=gc.getContext('2d',{willReadFrequently:true});
+  for(let i=0;i<n;i++){await seek((i+.5)*dt);cx.drawImage(v,ROI.x,ROI.y,ROI.w,ROI.h,0,0,cv.width,cv.height);
+    const r=lm.detect(cv);gx.drawImage(v,ROI.x,ROI.y,ROI.w,ROI.h,0,0,GW,GH);{const id=gx.getImageData(0,0,GW,GH).data,gg=new Uint8Array(GW*GH);for(let q=0,j=0;q<id.length;q+=4,j++)gg[j]=(id[q]*77+id[q+1]*150+id[q+2]*29)>>8;GF.push(gg)}
+    raw.push(r.landmarks&&r.landmarks[0]?r.landmarks[0].map(p=>[ROI.x+p.x*ROI.w,ROI.y+p.y*ROI.h]):null);raw3.push(r.worldLandmarks&&r.worldLandmarks[0]?r.worldLandmarks[0].map(p=>[p.x,p.y,p.z]):null);
+    if(i%3==0){st.textContent='포즈 추정 중 '+(i+1)+'/'+n+(ROI.w<vw?' (선수 영역 확대)':'');await new Promise(r=>setTimeout(r,0))}}
   if(raw.filter(Boolean).length<n*.5)throw new Error('사람을 충분히 인식하지 못했습니다. 전신이 보이고 밝은 영상을 사용하세요.');
   for(let i=0;i<n;i++)if(!raw[i]){let j=i;while(j<n&&!raw[j])j++;let q=i;while(q>=0&&!raw[q])q--;raw[i]=raw[j<n?j:q]||raw[q]}
   {const q=raw[Math.min(1,n-1)],T0r=Math.hypot((q[11][0]+q[12][0])/2-(q[23][0]+q[24][0])/2,(q[11][1]+q[12][1])/2-(q[23][1]+q[24][1])/2)||250;S=filt(raw,T0r)}
@@ -189,12 +218,18 @@ function gripFix(n){
     if(g3){const r=[0,1,2].map(c=>(g3[i-1][c]+2*g3[i][c]+g3[i+1][c])/4);W3[i][15]=r;W3[i][16]=r.slice()}}
 }
 function phases(n){
-  const a=1,T0=dd(sh(a),hp(a));const vs=[0];for(let i=1;i<n;i++)vs.push(dd(hands(i),hands(i-1))/dt/T0);
-  let s=1;while(s<n-1&&vs[s]<.5)s++;s=Math.max(0,s-2);
-  let pk=s+1;for(let i=s+1;i<n;i++)if(vs[i]>vs[pk])pk=i;
-  let top=s;for(let i=s;i<=pk;i++)if(hands(i)[1]<hands(top)[1])top=i;
-  const e=Math.min(n-1,pk+Math.ceil(.2/dt));let imp=top;for(let i=top;i<=e;i++)if(hands(i)[1]>hands(imp)[1])imp=i;
-  if(top<=s+1||imp<=top)throw new Error('스윙 구간(탑·임팩트)을 찾지 못했습니다. 스윙이 한 번 담긴 영상인지 확인하세요.');
+  const a=1,T0=dd(sh(a),hp(a)),vs=[0];for(let i=1;i<n;i++)vs.push(dd(hands(i),hands(i-1))/dtp()/T0);
+  const y=zp(Array.from({length:n},(_,i)=>hands(i)[1]),dtp(),1.5,.5),h=.45*T0;
+  let dir=-1,ext=y[a],ei=a,top=-1,imp=-1;
+  for(let i=a+1;i<n;i++){
+    if(dir===-1){if(y[i]<ext){ext=y[i];ei=i}else if(y[i]>ext+h){if(ext<y[a]-.5*T0){top=ei;dir=1;ext=y[i];ei=i}else{ext=y[i];ei=i}}}
+    else{if(y[i]>ext){ext=y[i];ei=i}else if(y[i]<ext-h){imp=ei;break}}}
+  if(top>=0&&imp<0){let m=-1e9;for(let i=top+1;i<n;i++)if(y[i]>m){m=y[i];imp=i}}
+  if(top<0||imp<=top+1)throw new Error('스윙 구간(탑·임팩트)을 찾지 못했습니다. 스윙이 한 번 담긴 영상인지 확인하세요.');
+  // 시작: 손이 어드레스 위치에서 충분히(몸통 길이의 12%) 벗어나 유지되는 첫 프레임 (떨림에 둔감)
+  const hx=zp(Array.from({length:n},(_,i)=>hands(i)[0]),dtp(),1.5,.5),b0=[med(hx.slice(a,a+5)),med(y.slice(a,a+5))];
+  let s=a;for(let i=a;i<top-2;i++){if(Math.hypot(hx[i]-b0[0],y[i]-b0[1])>.12*T0&&Math.hypot(hx[Math.min(n-1,i+3)]-b0[0],y[Math.min(n-1,i+3)]-b0[1])>.12*T0){s=i;break}}
+  s=Math.max(0,s-2);if(s>=top-2)s=Math.max(a,top-Math.round(.3/dtp()));
   return{a,s,top,imp,fin:n-1,T0};
 }
 function metrics(P){
@@ -231,10 +266,11 @@ function estSh(a,b,W,H){const R=6,X=[[Math.round(W*.06),Math.round(W*.25)],[Math
   s/=n;if(s<best){best=s;bx=dx;by=dy}}return[bx,by]}
 const pseg=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy||1,t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/l));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)};
 function trackClub(G,W,H,vw,vh,club,P,n){
-  const k=W/vw,T0=P.T0*k,R0=(club==='D'?1.8:club==='P'?1.35:1.5)*T0,F=G.map(g=>blur3(g,W,H)),Sx=[0],Sy=[0],TH=club==='P'?9:18,mm=Math.max(1,Math.round(1/(dt*30)));
+  const RO=ROI.w>1?ROI:{x:0,y:0,w:vw,h:vh};
+  const k=W/RO.w,T0=P.T0*k,R0=(club==='D'?1.8:club==='P'?1.35:1.5)*T0,F=G.map(g=>blur3(g,W,H)),Sx=[0],Sy=[0],TH=club==='P'?9:18,mm=Math.max(1,Math.round(1/(dtp()*30)));
   for(let i=1;i<n;i++){const[dx,dy]=estSh(F[i-1],F[i],W,H);Sx.push(Sx[i-1]+dx);Sy.push(Sy[i-1]+dy)}
   const gv=(j,x,y)=>{const xx=x+Sx[j],yy=y+Sy[j];return xx<0||yy<0||xx>=W||yy>=H?NaN:F[j][yy*W+xx]};
-  const H2=i=>{const h=hands(i);return[h[0]*k,h[1]*k]},L2=(i,q)=>[J(i,q)[0]*k,J(i,q)[1]*k],MP=[],MR=[];
+  const H2=i=>{const h=hands(i);return[(h[0]-RO.x)*k,(h[1]-RO.y)*k]},L2=(i,q)=>[(J(i,q)[0]-RO.x)*k,(J(i,q)[1]-RO.y)*k],MP=[],MR=[];
   for(let i=0;i<n;i++){
     const h=H2(i),xs=[],ys=[],R=Math.ceil(1.5*R0),raster=new Uint8Array(W*H),segs=[[11,23],[23,25],[25,27],[24,26],[26,28],[12,24],[11,12]].map(([a,b])=>[L2(i,a),L2(i,b)]),nz=L2(i,0);
     const x0=Math.max(2,Math.floor(h[0]-Sx[i]-R)),x1=Math.min(W-2,Math.ceil(h[0]-Sx[i]+R)),y0=Math.max(2,Math.floor(h[1]-Sy[i]-R)),y1=Math.min(H-2,Math.ceil(h[1]-Sy[i]+R));
@@ -246,26 +282,54 @@ function trackClub(G,W,H,vw,vh,club,P,n){
       const p=[rx,ry];if(Math.hypot(rx-nz[0],ry-nz[1])<.55*T0||segs.some(([a,b])=>pseg(p,a,b)<.4*T0))continue;
       xs.push(rx);ys.push(ry)}
     MP.push([xs,ys]);MR.push(raster)}
+  // 어드레스 헤드: 어드레스 프레임과 '클럽이 멀어진' 프레임의 차이에서 손 아래쪽 샤프트 끝을 찾는다
+  let AH=null;
+  {const a0=P.a,xi=Math.min(n-1,Math.round(P.s+(P.top-P.s)*.45));
+   if(xi>a0+3){const h=H2(a0),xs=[],ys=[],rd=new Uint8Array(W*H),segs=[[11,23],[23,25],[25,27],[24,26],[26,28],[12,24],[11,12]].map(([p,q])=>[L2(a0,p),L2(a0,q)]),nz=L2(a0,0),R=Math.ceil(1.4*R0),ay=Math.max(L2(a0,27)[1],L2(a0,28)[1]);
+     const x0=Math.max(2,Math.floor(h[0]-R)),x1=Math.min(W-2,Math.ceil(h[0]+R)),y0=Math.max(2,Math.floor(h[1]-R)),y1=Math.min(H-2,Math.ceil(h[1]+R));
+     for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const d=Math.abs(gv(a0,x,y)-gv(xi,x,y));if(!(d>30))continue;rd[y*W+x]=1;
+       const dh=Math.hypot(x-h[0],y-h[1]);if(dh<.7*R0||dh>1.3*R0||y<h[1]+.35*dh)continue;const pp=[x,y];
+       if(y>ay+.3*T0||y<ay-.7*T0||Math.hypot(x-nz[0],y-nz[1])<.55*T0||segs.some(([p,q])=>pseg(pp,p,q)<.4*T0))continue;xs.push(x);ys.push(y)}
+     const sup=(x,y)=>{let hit=0,cnt=0;for(let u=.3;u<=.95;u+=.05){const px=Math.round(h[0]+(x-h[0])*u),py=Math.round(h[1]+(y-h[1])*u);cnt++;let f=0;for(let dy=-1;dy<=1&&!f;dy++)for(let dx=-1;dx<=1;dx++)if(rd[(py+dy)*W+px+dx]){f=1;break}hit+=f}return hit/cnt};
+     const bi=new Array(24).fill(-1),bd=new Array(24).fill(0);
+     xs.forEach((x,j)=>{const d=Math.hypot(x-h[0],ys[j]-h[1]),b=Math.floor((Math.atan2(ys[j]-h[1],x-h[0])+Math.PI)/(2*Math.PI)*24)%24;if(d>bd[b]){bd[b]=d;bi[b]=j}});
+     let best=null;for(let b=0;b<24;b++){if(bi[b]<0)continue;let sx=0,sy=0,c=0;xs.forEach((x,j)=>{if(Math.hypot(x-xs[bi[b]],ys[j]-ys[bi[b]])<7){sx+=x;sy+=ys[j];c++}});
+       if(c<10)continue;const x=sx/c,y=sy/c,sc=sup(x,y)*.7+Math.min(1,c/40)*.3;if(sc>.4&&(!best||sc>best.sc))best={x,y,sc,d:Math.hypot(x-h[0],y-h[1]),c,t:Math.atan2(y-h[1],x-h[0]),s:sup(x,y)}}
+     AH=best}}
+  // 어드레스 샤프트 선 검출: 한 장면에서 '가는 선'(양옆과 밝기가 다른 선분)이 가장 뚜렷한 손→지면 선분
+  let SHa=null;
+  {const a0=P.a,h=H2(a0),g=G[a0],ay=Math.max(L2(a0,27)[1],L2(a0,28)[1]),la=L2(a0,27),lb=L2(a0,28),bsegs=[[11,23],[12,24],[23,25],[25,27],[24,26],[26,28],[11,15],[12,15]].map(([p,q])=>[L2(a0,p),L2(a0,q)]),lum=(x,y)=>{x=Math.round(x);y=Math.round(y);return x<1||y<1||x>=W-1||y>=H-1?0:g[y*W+x]};
+   for(let ex=Math.floor(h[0]-1.3*R0);ex<=h[0]+1.7*R0;ex+=2)for(let ey=ay-.7*T0;ey<=ay+.9*T0;ey+=2){
+     const dx=ex-h[0],dy=ey-h[1],d=Math.hypot(dx,dy);if(d<.8*R0||d>1.25*R0||dy<.5*d||Math.abs(dx)>.85*dy)continue;
+     if(Math.hypot(ex-la[0],ey-la[1])<.35*T0||Math.hypot(ex-lb[0],ey-lb[1])<.35*T0)continue;
+     const nx=-dy/d,ny=dx/d;let sc=0,cnt=0,mn=1e9,ov=0;
+     for(let u=.2;u<=.92;u+=.04){const px=h[0]+dx*u,py=h[1]+dy*u;if(bsegs.some(([p,q])=>pseg([px,py],p,q)<.3*T0))ov++;const c=Math.abs(lum(px,py)-(lum(px+nx*3,py+ny*3)+lum(px-nx*3,py-ny*3))/2);sc+=c;cnt++;if(c<mn)mn=c}
+     sc/=cnt;if(mn<4||ov>.25*cnt)continue;if(!SHa||sc>SHa.sc)SHa={x:ex,y:ey,sc}}
+   if(SHa&&SHa.sc<28)SHa=null}
+  if(SHa&&(!AH||SHa.sc>=28)){const h=H2(P.a);AHSRC='shaft';AH={x:SHa.x,y:SHa.y,d:Math.hypot(SHa.x-h[0],SHa.y-h[1]),c:60,t:Math.atan2(SHa.y-h[1],SHa.x-h[0]),s:1}}
+  if(AH&&AHSRC!=='shaft')AHSRC='diff';if(!AH)AHSRC='first';
+  if(AHM){AHSRC='manual';const h=H2(P.a),x=(AHM.x-RO.x)*k,y=(AHM.y-RO.y)*k;AH={x,y,d:Math.hypot(x-h[0],y-h[1]),c:60,t:Math.atan2(y-h[1],x-h[0]),s:1}}
   // 샤프트 지지도: 손→후보 선분 위에 움직임 픽셀이 얼마나 있는가
   const supp=(i,h,x,y)=>{let hit=0,cnt=0;for(let u=.3;u<=.95;u+=.05){const px=Math.round(h[0]+(x-h[0])*u),py=Math.round(h[1]+(y-h[1])*u);cnt++;
     let f=0;for(let dy=-1;dy<=1&&!f;dy++)for(let dx=-1;dx<=1;dx++){const xx=px+dx,yy=py+dy;if(xx>=0&&yy>=0&&xx<W&&yy<H&&MR[i][yy*W+xx]){f=1;break}}hit+=f}return hit/cnt};
   const wr=q=>{while(q>Math.PI)q-=2*Math.PI;while(q<-Math.PI)q+=2*Math.PI;return q},ac=q=>{q=Math.abs(q);return 1.1*Math.min(q,1)+.25*Math.max(0,q-1)};
   function pass(r,lo,hi){
     const cand=[];
-    for(let i=0;i<n;i++){const[xs,ys]=MP[i],h=H2(i),bi=new Array(24).fill(-1),bd=new Array(24).fill(0);
+    for(let i=0;i<n;i++){if(i<P.s-2){cand.push(i===P.a&&AH?[AH]:[]);continue}const[xs,ys]=MP[i],h=H2(i),bi=new Array(24).fill(-1),bd=new Array(24).fill(0);
       for(let j=0;j<xs.length;j++){const d=Math.hypot(xs[j]-h[0],ys[j]-h[1]);if(d<lo*r||d>hi*r)continue;
         const b=Math.floor((Math.atan2(ys[j]-h[1],xs[j]-h[0])+Math.PI)/(2*Math.PI)*24)%24;if(d>bd[b]){bd[b]=d;bi[b]=j}}
       const o=[];for(let b=0;b<24;b++){if(bi[b]<0)continue;let sx=0,sy=0,c=0;
         for(let j=0;j<xs.length;j++)if(Math.hypot(xs[j]-xs[bi[b]],ys[j]-ys[bi[b]])<7){sx+=xs[j];sy+=ys[j];c++}
         const x=sx/c,y=sy/c;if(o.some(q=>Math.hypot(q.x-x,q.y-y)<9))continue;
         o.push({x,y,d:Math.hypot(x-h[0],y-h[1]),c,t:Math.atan2(y-h[1],x-h[0]),s:supp(i,h,x,y)})}
-      cand.push(o.length>=1&&xs.length>=(club==='P'?4:8)?o:[])}
+      const ayi=Math.max(L2(i,27)[1],L2(i,28)[1]),early=club!=='P'&&i<=P.s+Math.round(.15*(P.top-P.s));
+      const oo=o.filter(q=>q.c>=(club==='P'?4:10)&&(!early||q.y>=ayi-.9*T0));cand.push(oo.length>=1&&xs.length>=(club==='P'?4:8)?oo:[])}
     const idx=[];for(let i=0;i<n;i++)if(cand[i].length)idx.push(i);if(idx.length<4)return[];
     const cost=[],back=[];
     idx.forEach((i,j)=>{const cc=cand[i],u=cc.map(o=>1.2*Math.abs(o.d/r-1)-.6*Math.min(1,o.c/50)-1.2*o.s);
       if(!j){cost.push(u);back.push(cc.map(()=>-1));return}
       const pc=cand[idx[j-1]],g=Math.sqrt(i-idx[j-1]),cj=[],bj=[];
-      cc.forEach((o,q)=>{let bt=1e18,bq=0;pc.forEach((p,w)=>{const t=cost[j-1][w]+(ac(wr(o.t-p.t))+.3*Math.hypot(o.x-p.x,o.y-p.y)/r)/g;if(t<bt){bt=t;bq=w}});cj.push(bt+u[q]);bj.push(bq)});
+      cc.forEach((o,q)=>{let bt=1e18,bq=0;pc.forEach((p,w)=>{const gf=i-idx[j-1],lim=40*dtp()*gf,dA=Math.abs(wr(o.t-p.t)),dP=Math.hypot(o.x-p.x,o.y-p.y)/r,limP=41*dtp()*gf*1.0+.3;const t=cost[j-1][w]+(ac(wr(o.t-p.t))+.3*Math.hypot(o.x-p.x,o.y-p.y)/r)/g+4*Math.max(0,dA-lim*1.3)+3*Math.max(0,dP-limP);if(t<bt){bt=t;bq=w}});cj.push(bt+u[q]);bj.push(bq)});
       cost.push(cj);back.push(bj)});
     let q=0,bm=1e18;cost[idx.length-1].forEach((x,w)=>{if(x<bm){bm=x;q=w}});
     const out=new Array(n).fill(null);for(let j=idx.length-1;j>=0;j--){out[idx[j]]=cand[idx[j]][q];q=back[j][q]}return out}
@@ -275,23 +339,32 @@ function trackClub(G,W,H,vw,vh,club,P,n){
   const K=()=>o.map((p,i)=>p?i:-1).filter(i=>i>=0);
   for(let rr=0;rr<2;rr++){const kk=K();for(let q=0;q<kk.length;q++){const c=o[kk[q]],pv=q>0?o[kk[q-1]]:null,nx=q<kk.length-1?o[kk[q+1]]:null;
     const bp=pv?Math.abs(wr(c.t-pv.t))>2.4:true,bn=nx?Math.abs(wr(c.t-nx.t))>2.4:true;if((pv||nx)&&bp&&bn)o[kk[q]]=null;else if(c.s<.12&&((pv&&bp)||(nx&&bn)))o[kk[q]]=null}}
-  const cut=club==='P'?P.fin:P.imp+Math.round(.45/dt);o.forEach((p,i)=>{if(i>cut)o[i]=null});
+  for(let rr=0;rr<2;rr++){const kk=K();for(let q=1;q<kk.length-1;q++){if(!o[kk[q]])continue;let qa=q-1;while(qa>=0&&!o[kk[qa]])qa--;let qc=q+1;while(qc<kk.length&&!o[kk[qc]])qc++;if(qa<0||qc>=kk.length)continue;const a=o[kk[qa]],b=o[kk[q]],c=o[kk[qc]],u=(kk[q]-kk[qa])/(kk[qc]-kk[qa]),px=a.x+(c.x-a.x)*u,py=a.y+(c.y-a.y)*u;
+    if(Math.hypot(a.x-c.x,a.y-c.y)<.6*Rm&&Math.hypot(b.x-px,b.y-py)>.3*Rm)o[kk[q]]=null}}
+  const cut=club==='P'?P.fin:P.imp+Math.round(+$('ctl').value/dtp());o.forEach((p,i)=>{if(i>cut)o[i]=null});
   const kk=K();if(kk.length<3)return[];
   // 각도·반경 공간에서 보간 → 손 위치 기준으로 헤드 재구성(루프/튀는 선 방지)
   const th=[],dd2=[];let prev=null,ps=0;kk.forEach((i,j)=>{let t=o[i].t;if(prev!==null){let dl=wr(t-prev);const gp=i-kk[j-1];if(gp>=2&&Math.abs(dl)>1&&ps&&Math.sign(dl)!==ps)dl+=ps*2*Math.PI;if(Math.abs(dl)>.15)ps=Math.sign(dl);t=prev+dl}prev=t;th.push(t);dd2.push(Math.max(.85*Rm,Math.min(1.15*Rm,o[i].d)))});
-  const f0=kk[0],fl=kk[kk.length-1],res=[],hf=H2(f0);
-  for(let i=Math.max(0,P.a);i<f0;i++){const h=H2(i);res.push({t:(i+.5)*dt,x:(h[0]+Math.cos(th[0])*dd2[0])/k,y:(h[1]+Math.sin(th[0])*dd2[0])/k})}
-  let q=0;for(let i=f0;i<=fl;i++){while(q<kk.length-2&&i>kk[q+1])q++;const a=kk[q],b=kk[q+1],u=b===a?0:Math.max(0,Math.min(1,(i-a)/(b-a)));
-    const tt=th[q]+(th[q+1]-th[q])*u,d=dd2[q]+(dd2[q+1]-dd2[q])*u,h=H2(i);res.push({t:(i+.5)*dt,x:(h[0]+Math.cos(tt)*d)/k,y:(h[1]+Math.sin(tt)*d)/k})}
+  const f0=kk[0],res=[];let brk=false;
+  const pt=(i,tt,d)=>{const h=H2(i),x=(h[0]+Math.cos(tt)*d)/k+RO.x,y=(h[1]+Math.sin(tt)*d)/k+RO.y;
+    if(x<-.05*vw||x>1.05*vw||y<-.05*vh||y>1.05*vh){brk=true;return}res.push({t:(i+.5)*dt,x,y,b:brk?1:0});brk=false};
+  const addrFix=kk[0]===P.a&&AH;if(!addrFix){const h0=H2(f0),fx=(h0[0]+Math.cos(th[0])*dd2[0])/k+RO.x,fy=(h0[1]+Math.sin(th[0])*dd2[0])/k+RO.y;for(let i=Math.max(0,P.a);i<f0;i++)res.push({t:(i+.5)*dt,x:fx,y:fy,b:0})}
+  kk.forEach((i,q)=>{pt(i,th[q],dd2[q]);if(q===0&&addrFix){const nx=kk[1];for(let j=i+1;j<nx;j++)res.push({t:(j+.5)*dt,x:res[0].x,y:res[0].y,b:0});return}if(q<kk.length-1){const nx=kk[q+1],gp=nx-i;
+    if(gp<=((i>=P.top&&nx<=P.imp+3)?8:4)){for(let j=i+1;j<nx;j++){const u=(j-i)/gp;pt(j,th[q]+(th[q+1]-th[q])*u,dd2[q]+(dd2[q+1]-dd2[q])*u)}}else brk=true}});
   return res}
-function dens(P){const o=[];for(let i=0;i<P.length-1;i++){const p0=P[Math.max(0,i-1)],p1=P[i],p2=P[i+1],p3=P[Math.min(P.length-1,i+2)];
-  for(let s=0;s<8;s++){const u=s/8,u2=u*u,u3=u2*u,f=q=>.5*(2*p1[q]+(-p0[q]+p2[q])*u+(2*p0[q]-5*p1[q]+4*p2[q]-p3[q])*u2+(-p0[q]+3*p1[q]-3*p2[q]+p3[q])*u3);
-   o.push({x:f('x'),y:f('y'),t:p1.t+(p2.t-p1.t)*u})}}o.push(P[P.length-1]);return o}
+function dens(P){const o=[];let g=0;
+  for(let i=0;i<P.length;i++){
+    if(i>0&&P[i].b)g++;
+    const nx=P[i+1];if(!nx||nx.b){o.push({x:P[i].x,y:P[i].y,t:P[i].t,g});continue}
+    const p1=P[i],p2=nx,p0=i>0&&!p1.b?P[i-1]:p1,p3=P[i+2]&&!P[i+2].b?P[i+2]:p2;
+    for(let q=0;q<8;q++){const u=q/8,u2=u*u,u3=u2*u,f=c=>.5*(2*p1[c]+(-p0[c]+p2[c])*u+(2*p0[c]-5*p1[c]+4*p2[c]-p3[c])*u2+(-p0[c]+3*p1[c]-3*p2[c]+p3[c])*u3);
+      o.push({x:f('x'),y:f('y'),t:p1.t+(p2.t-p1.t)*u,g})}}
+  return o}
 let CD=null;
 
 
 function phasesPutt(n){
-  const a=1,T0=dd(sh(a),hp(a)),ha=hands(a),sp=i=>dd(hands(i),hands(i-1))/dt/T0;
+  const a=1,T0=dd(sh(a),hp(a)),ha=hands(a),sp=i=>dd(hands(i),hands(i-1))/dtp()/T0;
   let s=1;while(s<n-2&&sp(s)<.15)s++;s=Math.max(a,s-2);
   const e=Math.min(n-1,s+4),u0=[hands(e)[0]-hands(s)[0],hands(e)[1]-hands(s)[1]],ul=Math.hypot(u0[0],u0[1])||1,u=[u0[0]/ul,u0[1]/ul];
   const pr=i=>(hands(i)[0]-ha[0])*u[0]+(hands(i)[1]-ha[1])*u[1];
@@ -321,23 +394,32 @@ const modelOn=()=>$('m3').value==='model';
 function ik(A,Gt,l1,l2,pole){
   let v=[Gt[0]-A[0],Gt[1]-A[1],Gt[2]-A[2]],d=Math.hypot(v[0],v[1],v[2])||1e-6;const mx=l1+l2-1e-3;if(d>mx){v=v.map(q=>q*mx/d);d=mx}
   const u=v.map(q=>q/d),a=(l1*l1-l2*l2+d*d)/(2*d),h=Math.sqrt(Math.max(0,l1*l1-a*a)),pp=pole[0]*u[0]+pole[1]*u[1]+pole[2]*u[2];
-  let o=[pole[0]-pp*u[0],pole[1]-pp*u[1],pole[2]-pp*u[2]];const ol=Math.hypot(o[0],o[1],o[2]);o=ol<1e-6?[1,0,0]:o.map(q=>q/ol);
+  let o=[pole[0]-pp*u[0],pole[1]-pp*u[1],pole[2]-pp*u[2]];const ol=Math.hypot(o[0],o[1],o[2]);o=ol<1e-6?[0,1,.3]:o.map(q=>q/ol);
   return[A[0]+u[0]*a+o[0]*h,A[1]+u[1]*a+o[1]*h,A[2]+u[2]*a+o[2]*h]}
 function buildModel(P,n){
-  const MK=.46,k=MK/P.T0,a=P.a,m=$('hand').value==='L'?-1:1,x0=hp(a)[0],y0=hp(a)[1];
-  const wid=(i,p,q)=>dd(S[i][p],S[i][q]),pc=arr=>arr.slice().sort((x,y)=>x-y)[Math.floor(arr.length*.9)];
+  const MK=.46,k=MK/P.T0,a=P.a,x0=hp(a)[0],y0=hp(a)[1],m=(hands(P.top)[0]-hands(a)[0]<0?1:-1)*($('fl3').checked?-1:1);
+  const wid=(i,p,q)=>dd(S[i][p],S[i][q]),srt=arr=>arr.slice().sort((x,y)=>x-y),p95=arr=>srt(arr)[Math.floor(arr.length*.95)],pc=arr=>srt(arr)[Math.floor(arr.length*.9)];
   const SW=pc(S.map((_,i)=>wid(i,11,12))),HW=pc(S.map((_,i)=>wid(i,23,24)));
-  // 회전 부호: 백스윙 방향(+) → 폭이 최대가 되는 프레임(정렬 지점) 이후 타깃 방향(−)
   const tzOf=(p,q,lo,hi)=>{let b=-1,bi=hi;for(let i=lo;i<=hi;i++){const w=wid(i,p,q);if(w>b){b=w;bi=i}}return bi};
-  const tzs=tzOf(11,12,P.top,n-1),tzp=tzOf(23,24,P.top,Math.min(n-1,P.imp+2));
-  const rot=(p,q,W0,tz)=>zp(S.map((_,i)=>(i<tz?1:-1)*Math.acos(Math.min(1,wid(i,p,q)/W0))*m),dt,2.5,1);
-  const ps=rot(11,12,SW,tzs),pp=rot(23,24,HW,tzp);
-  const Lfull=P.T0*k/Math.cos(30*Math.PI/180),X2=(i,j)=>[(S[i][j][0]-x0)*k,(S[i][j][1]-y0)*k];
-  const p95=arr=>arr.slice().sort((x,y)=>x-y)[Math.floor(arr.length*.95)];
-  const armL=p95(S.map(f=>Math.max(dd(f[11],f[15]),dd(f[12],f[15]))))*k*1.12,legL=[27,28].map(j=>p95(S.map(f=>dd(f[j===27?23:24],f[j])))*k*1.03);
-  const l1=legL[0]/2,l2=legL[1]/2,dz=P.T0*.06,dm=v=>Math.sign(v)*Math.max(0,Math.abs(v)-dz),out=[];
+  const tzs=tzOf(11,12,P.top,n-1),tzp=tzOf(23,24,P.top,Math.min(n-1,P.imp+2)),sm=arr=>zp(arr,dtp(),2.5,1);
+  // 회전: 백스윙은 증가만, 다운스윙은 감소만(단조) → 시간 필터 → 관절 가동 범위 제한 → 골반이 어깨보다 덜 돌게
+  const rot=(p,q,W0,tz)=>{const sg=i=>(i<tz?1:-1)*m,mag=S.map((_,i)=>Math.acos(Math.min(1,wid(i,p,q)/W0)));
+    for(let i=P.s+1;i<=P.top;i++)mag[i]=Math.max(mag[i],mag[i-1]);
+    for(let i=P.top+1;i<=Math.min(tz,n-1);i++)mag[i]=Math.min(mag[i],mag[i-1]);
+    return sm(mag.map((v,i)=>v*sg(i)))};
+  const lim=(v,L)=>Math.max(-L,Math.min(L,v));
+  const ps=rot(11,12,SW,tzs).map(v=>lim(v,2.0)),pp=rot(23,24,HW,tzp).map((v,i)=>{let q=lim(v,1.3);if(i<=P.top){const c=Math.abs(ps[i])*.9+.1;q=Math.sign(q)*Math.min(Math.abs(q),c)}return q});
+  // 뼈 길이(영상에서 보정)
+  const seg=(p,q)=>p95(S.map(f=>dd(f[p],f[q])))*k*1.08,mean2=(x,y)=>(x+y)/2;
+  const cl=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+  const lua=cl(mean2(seg(11,13),seg(12,14)),.24,.36),lfa=cl(mean2(seg(13,15),seg(14,15)),.26,.42);let lth=cl(mean2(seg(23,25),seg(24,26)),.3,.55),lsh=cl(mean2(seg(25,27),seg(26,28)),.3,.55);
+  const legMax=Math.max(p95(S.map(f=>dd(f[23],f[27]))),p95(S.map(f=>dd(f[24],f[28]))))*k*1.03;if(lth+lsh<legMax){const f=legMax/(lth+lsh);lth*=f;lsh*=f}
+  const armL=lua+lfa,Lfull=P.T0*k/Math.cos(30*Math.PI/180),X2=(i,j)=>[(S[i][j][0]-x0)*k,(S[i][j][1]-y0)*k],dz0=P.T0*.06,dm=v=>Math.sign(v)*Math.max(0,Math.abs(v)-dz0);
+  const cand=(S3,E2,l,Gt,lf)=>{const dx=E2[0]-S3[0],dy=E2[1]-S3[1],dz=Math.sqrt(Math.max(0,l*l-dx*dx-dy*dy));let best=null;
+    [1,-1].forEach(sg=>{const z=S3[2]+sg*dz,err=Math.abs(Math.hypot(E2[0]-Gt[0],E2[1]-Gt[1],z-Gt[2])-lf);if(!best||err<best.e-1e-9)best={z,e:err}});return best.z-S3[2]};
+  const out=[],EZ=[[],[]],KZ=[[],[]];
   for(let i=0;i<n;i++){
-    const M=Array.from({length:33},()=>[0,0,0]),hl=X2(i,23),hr=X2(i,24),sl=X2(i,11),sr=X2(i,12);
+    const M=Array.from({length:36},()=>[0,0,0]),hl=X2(i,23),hr=X2(i,24),sl=X2(i,11),sr=X2(i,12);
     const hcx=(hl[0]+hr[0])/2,hcy=(hl[1]+hr[1])/2,scx=(sl[0]+sr[0])/2,scy=(sl[1]+sr[1])/2;
     const zC=Math.sqrt(Math.max(0,Lfull*Lfull-(scx-hcx)**2-(scy-hcy)**2)),sz=SW*k/2*Math.sin(ps[i]),hz=HW*k/2*Math.sin(pp[i]);
     M[23]=[hl[0],hl[1],hz];M[24]=[hr[0],hr[1],-hz];M[11]=[sl[0],sl[1],zC+sz];M[12]=[sr[0],sr[1],zC-sz];
@@ -345,12 +427,24 @@ function buildModel(P,n){
     M[7]=[hx+Math.cos(yw)*.075,hy,zH+Math.sin(yw)*.075];M[8]=[hx-Math.cos(yw)*.075,hy,zH-Math.sin(yw)*.075];M[0]=[hx-Math.sin(yw)*.11,hy+.03,zH+Math.cos(yw)*.11];
     const g2=X2(i,15);let G=[g2[0],g2[1],zC+Math.sqrt(Math.max(0,(armL*.93)**2-(g2[0]-scx)**2-(g2[1]-scy)**2))];
     for(let it=0;it<5;it++){const d3=q=>Math.hypot(q[0]-G[0],q[1]-G[1],q[2]-G[2]),mx=Math.max(d3(M[11]),d3(M[12]));if(mx<=armL*.995)break;const f=armL*.995/mx,C=[scx,scy,zC];G=G.map((v,c)=>C[c]+(v-C[c])*f)}
-    M[15]=G;M[16]=G.slice();M[13]=ik(M[11],G,armL*.48,armL*.52,[.6,1,.2]);M[14]=ik(M[12],G,armL*.48,armL*.52,[-.6,1,.2]);
+    M[15]=G;M[16]=G.slice();
     [27,28].forEach(j=>{const A0=X2(a,j);M[j]=[A0[0]+dm(S[i][j][0]-S[a][j][0])*k,A0[1]+dm(S[i][j][1]-S[a][j][1])*k,0]});
-    M[25]=ik(M[23],M[27],l1,l1,[.3,0,1]);M[26]=ik(M[24],M[28],l2,l2,[-.3,0,1]);
+    // 영상의 팔꿈치·무릎 2D 위치 + 뼈 길이 → 깊이 후보(앞/뒤)를 선택
+    EZ[0].push(cand(M[11],X2(i,13),lua,G,lfa));EZ[1].push(cand(M[12],X2(i,14),lua,G,lfa));
+    KZ[0].push(cand(M[23],X2(i,25),lth,M[27],lsh));KZ[1].push(cand(M[24],X2(i,26),lth,M[28],lsh));
+    out.push(M)}
+  // 시간 방향 평활 후 뼈 길이를 정확히 맞추는 IK로 마무리
+  const EZs=EZ.map(sm),KZs=KZ.map(sm);
+  for(let i=0;i<n;i++){const M=out[i],G=M[15];
+    const tg=(S3,j,dz)=>{const q=X2(i,j);return[q[0]-S3[0],q[1]-S3[1],dz]};
+    M[13]=ik(M[11],G,lua,lfa,tg(M[11],13,EZs[0][i]));M[14]=ik(M[12],G,lua,lfa,tg(M[12],14,EZs[1][i]));
+    M[25]=ik(M[23],M[27],lth,lsh,tg(M[23],25,KZs[0][i]));M[26]=ik(M[24],M[28],lth,lsh,tg(M[24],26,KZs[1][i]));
     M[29]=[M[27][0],M[27][1]+.07,M[27][2]-.06];M[31]=[M[27][0]+.03,M[27][1]+.06,M[27][2]+.16];
     M[30]=[M[28][0],M[28][1]+.07,M[28][2]-.06];M[32]=[M[28][0]-.03,M[28][1]+.06,M[28][2]+.16];
-    out.push(M)}
+    // 척추: 골반 → 요추 → 흉추 → 목 → 머리 (자연스러운 S자 곡선)
+    const pc2=m3(M[23],M[24]),sc2=m3(M[11],M[12]),hc2=m3(M[7],M[8]),v=[sc2[0]-pc2[0],sc2[1]-pc2[1],sc2[2]-pc2[2]];
+    M[33]=[pc2[0]+v[0]*.33,pc2[1]+v[1]*.33,pc2[2]+v[2]*.33-.03];M[34]=[pc2[0]+v[0]*.72,pc2[1]+v[1]*.72,pc2[2]+v[2]*.72+.025];
+    M[35]=[sc2[0]+(hc2[0]-sc2[0])*.35,sc2[1]+(hc2[1]-sc2[1])*.35,sc2[2]+(hc2[2]-sc2[2])*.35]}
   return out}
 const buildModelSafe=(P,n)=>{try{return $('view').value==='side'?[]:buildModel(P,n)}catch(e){console.warn(e);return[]}};
 const NF=()=>MD.length&&modelOn()?MD.length:W3.length;
@@ -359,7 +453,7 @@ function pos3(i,j){if(MD.length&&modelOn())return MD[i][j];const p=W3[i][j],h=hp
     return[q[0]+dm(S[i][j][0]-S[PH.a][j][0])/T*TM3,q[1]+dm(S[i][j][1]-S[PH.a][j][1])/T*TM3,q[2]]}
   return[p[0]+(h[0]-a[0])/T*TM3,p[1]+(h[1]-a[1])/T*TM3,p[2]]}
 function fr3(t){const n=NF(),x=Math.max(0,Math.min(n-1.001,t/dt-.5)),i=Math.floor(x),u=x-i,o=[],i0=Math.max(0,i-1),i3=Math.min(n-1,i+2);
-  J3.forEach(j=>{const a=pos3(i0,j),b=pos3(i,j),c=pos3(i+1,j),d=pos3(i3,j);o[j]=[0,1,2].map(q=>cr(a[q],b[q],c[q],d[q],u))});return o}
+  (MD.length&&modelOn()?J3.concat([33,34,35]):J3).forEach(j=>{const a=pos3(i0,j),b=pos3(i,j),c=pos3(i+1,j),d=pos3(i3,j);o[j]=[0,1,2].map(q=>cr(a[q],b[q],c[q],d[q],u))});return o}
 function club3(t,L){if(!CT||CT.length<2)return null;let j=0,b=1e9;CT.forEach((p,q)=>{const d=Math.abs(p.t-t);if(d<b){b=d;j=q}});if(b>1.5*dt)return null;
   const i=Math.max(0,Math.min(S.length-1,Math.round(CT[j].t/dt-.5))),h=hands(i),k=TM3/PH.T0,hd=m3(L[15],L[16]);return[hd,[hd[0]+(CT[j].x-h[0])*k,hd[1]+(CT[j].y-h[1])*k,hd[2]]]}
 function draw3(){
@@ -396,12 +490,13 @@ function draw3(){
   poly([L[11],L[12],L[24],L[23]],'rgba(210,215,225,.38)','rgba(255,255,255,.8)');
   // 팔다리(뒤→앞 순서, 외곽선+색)
   const col={L:'#4aa3ff',R:'#ff9f43',T:'#ffd23f'};
-  B.map(([a,b,c])=>({a,b,c,z:(pr(L[a])[2]+pr(L[b])[2])/2})).sort((p,q)=>q.z-p.z).forEach(o=>{
+  B.map(([a,b,c])=>({a,b,c,z:(pr(L[a])[2]+pr(L[b])[2])/2})).sort((p,q)=>MD.length&&modelOn()?p.z-q.z:q.z-p.z).forEach(o=>{
     if(o.c==='T')return;ln(L[o.a],L[o.b],'rgba(0,0,0,.65)',11);ln(L[o.a],L[o.b],col[o.c],7)});
   ln(L[11],L[12],'#ffd23f',5);ln(L[23],L[24],'#ff8c42',4.5);
-  const s2=m3(L[11],L[12]);ln(ex3(s2,hc,.2),ex3(hc,s2,1.0),'#3ecf80',5);
+  if(!L[33]){const s2=m3(L[11],L[12]);ln(ex3(s2,hc,.2),ex3(hc,s2,1.0),'#3ecf80',5)}
   // 머리(구) + 시선 방향
   const ctr=m3(L[7],L[8]),hq=pr(ctr),rad=.11*K;g.beginPath();g.fillStyle='rgba(255,255,255,.18)';g.strokeStyle='#fff';g.lineWidth=2.5;g.arc(hq[0],hq[1],rad,0,7);g.fill();g.stroke();
+  if(L[33]){const ch=[hc,L[33],L[34],L[35],ctr];for(let q=1;q<ch.length;q++){ln(ch[q-1],ch[q],'rgba(0,0,0,.6)',9);ln(ch[q-1],ch[q],'#3ecf80',5)}[L[33],L[34],L[35]].forEach(p=>{const z=pr(p);g.beginPath();g.fillStyle='#3ecf80';g.arc(z[0],z[1],3.5,0,7);g.fill()})}
   ln(ctr,L[0],'#ff5a5a',3.5);{const q=pr(L[0]);g.beginPath();g.fillStyle='#ff5a5a';g.arc(q[0],q[1],4.5,0,7);g.fill()}
   if($('det').checked){[[27,29,31],[28,30,32]].forEach(f=>{poly(f.map(k=>L[k]),'rgba(255,255,255,.4)','#fff')});
     [[29,0],[30,1]].forEach(([h,q])=>{const lift=(pos3(A0,h)[1]-L[h][1])/TM3;if(lift>.04){const z=pr(L[h]);g.beginPath();g.fillStyle='#ff7a00';g.arc(z[0],z[1],6,0,7);g.fill()}})}
@@ -414,6 +509,8 @@ c3.addEventListener('pointerdown',e=>{e.preventDefault();dr3=[e.clientX,e.client
 c3.addEventListener('pointermove',e=>{if(!dr3)return;Y3+=(e.clientX-dr3[0])*.01;P3=Math.max(-1.57,Math.min(1.57,P3+(e.clientY-dr3[1])*.01));dr3=[e.clientX,e.clientY]});
 ['pointerup','pointercancel'].forEach(e=>c3.addEventListener(e,()=>dr3=null));
 $('v3box').querySelectorAll('button').forEach(b=>b.onclick=()=>{Y3=+b.dataset.y;P3=+b.dataset.p});
+$('ctl').onchange=()=>{if(PH&&GF.length&&S){try{CT=trackClub(GF,GW,GH,v.videoWidth,v.videoHeight,$('club').value,PH,S.length);CD=CT.length>1?dens(CT):null}catch(e){console.warn(e)}}};
+$('fl3').onchange=()=>{if(PH&&S)MD=buildModelSafe(PH,S.length)};
 $('z3').oninput=()=>{Z3=+$('z3').value/100};
 $('b3').onclick=()=>{const b=$('v3box');b.hidden=!b.hidden;$('b3').classList.toggle('on',!b.hidden);if(!b.hidden&&!W3.length)st.textContent='3D는 “분석 시작” 이후에 표시됩니다.'};
 
@@ -425,12 +522,12 @@ function keyMoments(P,n){
   if(CT)CT.forEach(p=>{head[Math.round(p.t/dt-.5)]=p.y});
   const dy=i=>head[i]==null?null:head[i]-hy(i);
   const cross=(f,t,neg)=>{let pv=null;for(let i=f;i<=t;i++){const d=dy(i);if(d==null)continue;if(pv!=null&&(neg?(pv>0&&d<=0):(pv<0&&d>=0)))return i;pv=d}return null};
-  let imp=P.imp;{let b=-1e9,bi=null;for(let i=top;i<=Math.min(n-1,P.imp+Math.round(.15/dt));i++)if(head[i]!=null&&head[i]>b){b=head[i];bi=i}if(bi!=null&&Math.abs(bi-P.imp)<=4)imp=bi}
+  let imp=P.imp;{let b=-1e9,bi=null;for(let i=top;i<=Math.min(n-1,P.imp+Math.round(.15/dtp()));i++)if(head[i]!=null&&head[i]>b){b=head[i];bi=i}if(bi!=null&&Math.abs(bi-P.imp)<=4)imp=bi}
   const tk=cross(s,top,true)??Math.round(s+(top-s)*.3);
   const yt=(hy(a)+hy(top))/2;let mid=null;for(let i=tk;i<=top;i++)if(hy(i)<=yt){mid=i;break}if(mid==null)mid=Math.round(tk+(top-tk)*.5);
   const dn=cross(top,imp,false)??Math.round(top+(imp-top)*.6);
-  const ft=cross(imp,Math.min(n-1,imp+Math.round(.5/dt)),true)??Math.min(n-1,imp+Math.round(.12/dt));
-  const fin=Math.min(n-1,ft+Math.round(.5/dt));
+  const ft=cross(imp,Math.min(n-1,imp+Math.round(.5/dtp())),true)??Math.min(n-1,imp+Math.round(.12/dtp()));
+  const fin=Math.min(n-1,ft+Math.round(.5/dtp()));
   const K=[{n:'어드레스',i:a},{n:'테이크백(샤프트 수평)',i:tk},{n:'하프 백스윙',i:mid},{n:'탑',i:top},{n:'다운스윙(샤프트 수평)',i:dn},{n:'임팩트',i:imp},{n:'팔로스루(샤프트 수평)',i:ft},{n:'피니시',i:fin}];
   for(let q=1;q<K.length;q++)K[q].i=Math.min(n-1,Math.max(K[q].i,K[q-1].i+1));
   return K}
@@ -446,7 +543,7 @@ function render(c,P,n){
   const good=ms.filter(m=>m.s>=90).map(m=>m.name.replace(/\(.*\)/,''));
   const col=s=>s>=85?'var(--ac)':s>=60?'var(--mid)':'var(--bad)',f=(m)=>(Math.abs(m.x)<5?m.x.toFixed(2):m.x.toFixed(1))+m.u;
   LAST=[c,P,n];LASTC=$('club').value;const tm=putt?c.ptempo:c.tempo,l1=putt?'백스트로크':'백스윙',l2=putt?'포워드':'다운스윙';let h='<h2>종합 평가 ('+({D:'드라이버',I:'아이언',P:'퍼터'}[$('club').value]||'아이언')+')</h2><div class="card"><span class="score" style="color:'+col(tot)+'">'+tot+'</span> / 100'
-   +'<div class="d">'+l1+' '+((P.top-P.s)*dt).toFixed(2)+'초 · '+l2+' '+((P.imp-P.top)*dt).toFixed(2)+'초 · 템포 '+tm.toFixed(1)+':1'
+   +'<div class="d">'+l1+' '+((P.top-P.s)*dtp()).toFixed(2)+'초 · '+l2+' '+((P.imp-P.top)*dtp()).toFixed(2)+'초 · 템포 '+tm.toFixed(1)+':1'
    +(good.length?'<br>✔ 양호: '+good.join(', '):'')+'</div></div>';
   h+='<h2>핵심 교정 '+(faults.length||0)+'가지 (우선순위순)</h2>';
   if(!faults.length)h+='<div class="card">뚜렷한 결함이 감지되지 않았습니다. 현재 스윙 리듬과 자세를 유지하세요.</div>';
@@ -471,11 +568,12 @@ function paint(g,w,h,t,lw){
     ln(e2(as,ah,.25),e2(ah,as,1.1),'rgba(62,207,128,.95)',2,dash);ln(e2(A[12],A[11],.35),e2(A[11],A[12],.35),'rgba(255,210,63,.95)',2,dash);ln(e2(fb,fa,.5),e2(fa,fb,.5),'rgba(80,220,255,.95)',2,dash)}
   g.lineWidth=2*lw;g.strokeStyle='rgba(255,150,200,.8)';g.beginPath();let first=true;
   for(let i=0;i<S.length&&(i+.5)*dt<=t;i++){const p=hands(i);first?g.moveTo(X(p),Y(p)):g.lineTo(X(p),Y(p));first=false}g.stroke();
+  if(AHM&&!(CT&&CT.length)){const q=[AHM.x,AHM.y];g.setLineDash([4*lw+2,3*lw+2]);g.strokeStyle='#ffe678';g.lineWidth=2*lw;g.beginPath();g.arc(X(q),Y(q),11*lw,0,7);g.stroke();g.setLineDash([])}
   if(CT&&CT.length&&showClub){const c0=CT[0],q=[c0.x,c0.y];g.setLineDash([4*lw+2,3*lw+2]);g.strokeStyle='#ffe678';g.lineWidth=2*lw;g.beginPath();g.arc(X(q),Y(q),11*lw,0,7);g.stroke();g.setLineDash([]);
     g.font='bold '+Math.round(11+4*lw)+'px sans-serif';g.fillStyle='#ffe678';g.strokeStyle='#000';g.lineWidth=3;g.strokeText('어드레스 헤드',X(q)+14*lw,Y(q)-8*lw);g.fillText('어드레스 헤드',X(q)+14*lw,Y(q)-8*lw)}
   if(CD&&showClub){const vis=CD.filter(p=>p.t<=t);
-    if(vis.length>1){g.lineJoin='round';g.lineCap='round';g.strokeStyle='rgba(0,0,0,.5)';g.lineWidth=7*lw;g.beginPath();vis.forEach((p,i)=>i?g.lineTo(X([p.x,p.y]),Y([p.x,p.y])):g.moveTo(X([p.x,p.y]),Y([p.x,p.y])));g.stroke();
-      g.lineWidth=4.5*lw;for(let j=1;j<vis.length;j++){g.strokeStyle='hsl('+(220-220*j/CD.length)+',95%,55%)';g.beginPath();g.moveTo(X([vis[j-1].x,vis[j-1].y]),Y([vis[j-1].x,vis[j-1].y]));g.lineTo(X([vis[j].x,vis[j].y]),Y([vis[j].x,vis[j].y]));g.stroke()}
+    if(vis.length>1){g.lineJoin='round';g.lineCap='round';g.strokeStyle='rgba(0,0,0,.5)';g.lineWidth=7*lw;g.beginPath();vis.forEach((p,i)=>(i&&p.g===vis[i-1].g)?g.lineTo(X([p.x,p.y]),Y([p.x,p.y])):g.moveTo(X([p.x,p.y]),Y([p.x,p.y])));g.stroke();
+      g.lineWidth=4.5*lw;for(let j=1;j<vis.length;j++){if(vis[j].g!==vis[j-1].g)continue;g.strokeStyle='hsl('+(220-220*j/CD.length)+',95%,55%)';g.beginPath();g.moveTo(X([vis[j-1].x,vis[j-1].y]),Y([vis[j-1].x,vis[j-1].y]));g.lineTo(X([vis[j].x,vis[j].y]),Y([vis[j].x,vis[j].y]));g.stroke()}
       const e=vis[vis.length-1];g.strokeStyle='#ff0';g.lineWidth=2*lw;g.beginPath();g.arc(X([e.x,e.y]),Y([e.x,e.y]),8*lw,0,7);g.stroke()}}
   g.beginPath();[11,12,28,27].forEach((k,i)=>i?g.lineTo(X(L[k]),Y(L[k])):g.moveTo(X(L[k]),Y(L[k])));g.closePath();
   g.fillStyle='rgba(74,163,255,.15)';g.fill();g.strokeStyle='#4aa3ff';g.lineWidth=2*lw;g.stroke();
@@ -527,11 +625,19 @@ async function still(){
 }
 $('shot').onclick=()=>still().catch(e=>{$('shot').disabled=false;st.textContent='오류: '+e.message});
 
-$('f').onchange=e=>{const f=e.target.files[0];if(f){v.src=URL.createObjectURL(f);S=null;PH=null;W3=[];MD=[];CT=null;CD=null;GF=[];$('sheet').innerHTML='';$('res').innerHTML='';$('ph').innerHTML='';st.textContent='불러옴: '+f.name}};
+
+// ---------- 어드레스 헤드 수동 지정 ----------
+let ahMode=false;
+$('ah').onclick=()=>{if(AHM){AHM=null;$('ah').textContent='📍 어드레스 헤드 지정';st.textContent='어드레스 헤드 지정을 해제했습니다(자동 검출).';return}
+  ahMode=true;v.pause();$('ah').classList.add('on');st.textContent='영상을 어드레스(첫 장면)에 맞춘 뒤, 클럽 헤드를 탭하세요.'};
+$('box').addEventListener('pointerdown',e=>{if(!ahMode||!v.videoWidth)return;e.preventDefault();e.stopPropagation();
+  const r=v.getBoundingClientRect(),sc=Math.min(r.width/v.videoWidth,r.height/v.videoHeight),ox=(r.width-v.videoWidth*sc)/2,oy=(r.height-v.videoHeight*sc)/2;
+  AHM={x:(e.clientX-r.left-ox)/sc,y:(e.clientY-r.top-oy)/sc};ahMode=false;$('ah').classList.remove('on');$('ah').textContent='📍 지정됨(해제)';st.textContent='어드레스 헤드가 지정되었습니다. “분석 시작”을 누르세요.'},true);
+$('f').onchange=e=>{const f=e.target.files[0];if(f){v.src=URL.createObjectURL(f);S=null;PH=null;W3=[];MD=[];CT=null;AHM=null;$('ah').textContent='📍 어드레스 헤드 지정';CD=null;GF=[];$('sheet').innerHTML='';$('res').innerHTML='';$('ph').innerHTML='';st.textContent='불러옴: '+f.name}};
 $('go').onclick=async()=>{
   if(!v.videoWidth){st.textContent='먼저 영상을 선택하세요.';return}
   $('go').disabled=true;
-  try{const n=await analyze(),P=isP()?phasesPutt(n):phases(n);PH=P;render(isP()?puttMetrics(P):metrics(P),P,n);st.textContent='클럽 궤적 추적 중…';await new Promise(r=>setTimeout(r,0));try{CT=trackClub(GF,320,GF[0].length/320,v.videoWidth,v.videoHeight,$('club').value,P,n);CD=CT.length>1?dens(CT):null}catch(e){console.warn(e);CT=null;CD=null}KEYS=keyMoments(P,n);buildPh();MD=buildModelSafe(P,n);await still().catch(e=>console.warn(e));st.textContent='분석 완료. 핵심 동작 스틸컷이 아래에 만들어졌습니다. 구간 버튼으로 각 동작을 확인하세요.';v.currentTime=(P.top+.5)*dt}
+  try{const n=await analyze(),P=isP()?phasesPutt(n):phases(n);PH=P;render(isP()?puttMetrics(P):metrics(P),P,n);st.textContent='클럽 궤적 추적 중…';await new Promise(r=>setTimeout(r,0));try{CT=trackClub(GF,GW,GH,v.videoWidth,v.videoHeight,$('club').value,P,n);CD=CT.length>1?dens(CT):null}catch(e){console.warn(e);CT=null;CD=null}KEYS=keyMoments(P,n);buildPh();MD=buildModelSafe(P,n);await still().catch(e=>console.warn(e));st.textContent='분석 완료 · 어드레스 헤드: '+({manual:'수동 지정',diff:'자동(프레임 차이)',shaft:'자동(샤프트 선)',first:'자동 검출 실패 → 첫 감지 위치로 대체'}[AHSRC]||'-')+' · 핵심 동작 스틸컷이 아래에 만들어졌습니다.';v.currentTime=(P.top+.5)*dt}
   catch(e){st.textContent='오류: '+e.message;console.error(e)}
   $('go').disabled=false;
 };
