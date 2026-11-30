@@ -55,7 +55,7 @@
       display: none;
     }
   </style>
-  <h1>클럽헤드 추적 시험판 · 헤드 검출 3판</h1>
+  <h1>클럽헤드 추적 시험판 · 스윙 궤적 4판</h1>
   <input id="file" type="file" accept="video/*" />
   <p>
     헤드가 선명한 시점을 고르고 헤드 중심을 탭하세요. 놓친 구간 뒤에 기준점을 더
@@ -72,15 +72,18 @@
     step="1"
     disabled
   /><output id="position"></output>
+  <button id="prev">이전 샘플</button><button id="next">다음 샘플</button>
   <label><input type="checkbox" id="zoom" />기준점 2× 확대</label>
   <button id="mark">기준점 찍기</button
   ><button id="remove">기준점 삭제</button
   ><button id="run">추적 실행</button
   ><button id="png">궤적 사진 저장</button
   ><button id="movie">궤적 영상 저장</button>
-  <output id="status" role="status">원본 영상을 선택하세요.</output>
+  <div><button id="top">현재 시점을 백스윙 톱으로</button>
+    <button id="impact">현재 시점을 임팩트로</button><button id="auto">자동 구간 복원</button></div>
+    <output id="phase"></output><output id="status" role="status">원본 영상을 선택하세요.</output>
   <p>
-    노란 점은 직접 지정한 기준점, 초록 실선은 영상에서 찾은 후보, 점선은 짧은
+    주황색은 백스윙, 하늘색은 다운스윙입니다. 회색 구간은 톱 또는 임팩트 지정이 필요합니다. 노란 점은 직접 지정한 기준점, 점선은 짧은
     추정 구간입니다. 궤적을 탭하면 해당 시점으로 이동합니다.
   </p>
   <p>첫 실행 시 모델 약 40MB를 받습니다. 영상은 기기에서 분석합니다. <a href="https://github.com/nishsm/golf-club-detection-swingtrace">SwingTrace · AGPL-3.0</a></p>
@@ -105,16 +108,33 @@
       url = "",
       ready = false,
       serial = 0;
+    let cachedMotion, topSample, impactSample;
+    function boundaries() {
+      const phases = cachedMotion?.phases || {};
+      return {top:topSample ?? phases.top, impact:impactSample ?? phases.impact};
+    }
+    for(const id of ["top","impact","auto"]) el(id).onclick = () => {
+      const {top,impact}=boundaries();
+      if(id==="top" && impact!=null && index>=impact) return state("임팩트 이전 시점을 고르세요.");
+      if(id==="impact" && top!=null && index<=top) return state("톱 이후 시점을 고르세요.");
+      if(id==="top") topSample=index;
+      if(id==="impact") impactSample=index;
+      if(id==="auto") topSample=impactSample=null;
+      paint();
+      state("구간 표시를 갱신했습니다.");
+    };
     function state(msg) {
       if (msg) el("status").textContent = msg;
-      for (const id of ["mark", "remove", "run", "png", "movie"])
+      for (const id of ["mark","remove","run","top","impact","auto","png","movie"])
         el(id).disabled = busy || !ready;
       el("zoom").disabled = busy || !ready;
       el("file").disabled = busy;
       slider.disabled = busy || !ready;
+      el("prev").disabled=slider.disabled || index<=0;
+      el("next").disabled=slider.disabled || index>=Number(slider.max);
       el("run").disabled ||= !anchors.size;
       el("remove").disabled ||= !anchors.has(index);
-      for (const id of ["png", "movie"]) el(id).disabled ||= !rows.length;
+      for (const id of ["png","movie","top","impact","auto"]) el(id).disabled ||= !rows.length;
       el("movie").disabled ||= !window.MediaRecorder || !c.captureStream;
     }
     function stamp(i) {
@@ -149,29 +169,32 @@
       }
       ctx.drawImage(v, 0, 0, c.width, c.height);
       const k = c.width / 900;
-      ctx.lineWidth = 3 * k;
-      for (let i = 1; i < rows.length && i <= limit; i++) {
-        const a = rows[i - 1],
-          b = rows[i];
-        if (
-          !a ||
-          !b ||
-          (a.source === "motion" &&
-            b.source === "motion" &&
-            a.segment !== b.segment) ||
-          Math.hypot(a.x - b.x, a.y - b.y) > Math.max(c.width, c.height) * 0.22
-        )
-          continue;
-        ctx.strokeStyle = "#13db93";
-        ctx.setLineDash(
-          a.kind === "추정" || b.kind === "추정" ? [3 * k, 4 * k] : [],
-        );
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
+      const {top,impact}=boundaries();
+      const paths=new Map();
+      for(let i=1;i<=Math.min(rows.length-1,limit,impact??Infinity);i++){
+        const a=rows[i-1], b=rows[i];
+        if(!a || !b) continue;
+        if(a.source==="motion" && b.source==="motion" && a.segment!==b.segment) continue;
+        if(!(a.kind==="기준점" && b.kind==="기준점") &&
+          Math.hypot(a.x-b.x,a.y-b.y)>Math.max(c.width,c.height)*.22) continue;
+        const color=top==null ? "#d2d6dc" : i<=top ? "#ff8200" : impact==null ? "#d2d6dc" : "#55deff";
+        const dashed=a.kind==="추정" || b.kind==="추정";
+        const key=color+dashed;
+        if(!paths.has(key)) paths.set(key,{color,dashed,path:new Path2D()});
+        const path=paths.get(key).path;
+        path.moveTo(a.x,a.y); path.lineTo(b.x,b.y);
       }
-      ctx.setLineDash([]);
+      ctx.save();
+      ctx.lineWidth=9*k; ctx.lineCap="round";
+      for(const {color,dashed,path} of paths.values()){
+        ctx.shadowColor=ctx.strokeStyle=color;ctx.shadowBlur=6*k;
+        ctx.setLineDash(dashed?[2*k,13*k]:[]);ctx.stroke(path);
+      }
+      ctx.restore();
+      if(rows.length){
+        const time=i=>i==null?"직접 지정 필요":stamp(i).toFixed(2)+"초";
+        el("phase").textContent="백스윙 톱 "+time(top)+" · 임팩트 "+time(impact);
+      }
       const p = anchors.get(index) || rows[index];
       if (p) {
         ctx.strokeStyle = anchors.has(index) ? "#ffd04d" : "#fff";
@@ -198,10 +221,14 @@
         state();
       }
     }
+    el("prev").onclick=()=>go(Math.max(0,index-1)).catch(e=>state(e.message));
+    el("next").onclick=()=>go(Math.min(Number(slider.max),index+1)).catch(e=>state(e.message));
     slider.oninput = () => go(slider.value).catch((e) => state(e.message));
     el("file").onchange = () => {
       if (!el("file").files[0]) return;
       ready = false;
+      cachedMotion=topSample=impactSample=null;
+      el("phase").textContent="";
       anchors.clear();
       rows = [];
       index = 0;
@@ -265,16 +292,16 @@
       }
       if (picking) {
         anchors.set(index, { x, y, kind: "기준점" });
-        rows = [];
+        if(rows.length) rows[index]=anchors.get(index);
         picking = false;
         paint();
-        state("기준점 저장 · 추적을 실행하세요.");
+        state(rows.length ? "현재 샘플의 헤드 위치를 교정했습니다." : "기준점 저장 · 추적을 실행하세요.");
         return;
       }
       let best = -1,
         d = (24 * c.width) / b.width;
       rows.forEach((p, i) => {
-        if (!p) return;
+        if (!p || i>(boundaries().impact??Infinity)) return;
         const r = Math.hypot(x - p.x, y - p.y);
         if (r < d) {
           best = i;
@@ -502,6 +529,34 @@
       }
       return rows;
     }
+    function detectPhases(boxes,points){
+      const origin=points.find(Boolean);
+      if(!origin) return {};
+      let top=null, best=.62;
+      for(let i=4;i<points.length-4;i++){
+        if(top!=null && i>top+4) break;
+        const a=points[i-4],b=points[i],d=points[i+4];
+        if(!a || !b || !d || origin.y-b.y<c.height*.22) continue;
+        const ux=b.x-a.x,uy=b.y-a.y,vx=d.x-b.x,vy=d.y-b.y;
+        const incoming=Math.hypot(ux,uy),outgoing=Math.hypot(vx,vy);
+        if(Math.min(incoming,outgoing)<c.height*.025) continue;
+        const score=-(ux*vx+uy*vy)/(incoming*outgoing)-.1*Math.abs(incoming-outgoing)/(incoming+outgoing);
+        if(score>best){best=score;top=i;}
+      }
+      if(top==null) return {};
+      const hands=boxes.map(box=>box[2]);
+      const raised=hands.slice(Math.max(0,top-4),top+5).filter(h=>h && h.conf>.25);
+      if(!raised.length) return {top};
+      const high=Math.min(...raised.map(h=>h.y));
+      let low=-Infinity,impact=null;
+      for(let i=top+1;i<hands.length;i++){
+        const h=hands[i];
+        if(!h || h.conf<.25) continue;
+        if(h.y>high+.13*c.height && h.y>low){low=h.y;impact=i;}
+        else if(impact!=null && h.y<low-.045*c.height) return {top,impact};
+      }
+      return {top};
+    }
     async function scanMotion(n) {
       const lag = 3,
         ring = new Array(2 * lag + 1),
@@ -512,7 +567,7 @@
         state("헤드·샤프트 분석 중 · " + (i+1) + " / " + n);
         await seek(stamp(i));
         sc.drawImage(v, 0, 0, w, h);
-        boxes[i]=await clubDetector.detect(v);
+        boxes[i]=i%3===0 || i===n-1 ? await clubDetector.detect(v) : [];
         ring[i % ring.length] = gray(sc.getImageData(0, 0, w, h).data, w, h);
         if (i >= 2 * lag)
           groups[i - lag] = movingHeads(
@@ -529,7 +584,7 @@
         const head=boxes[i][1],p=motion[i];
         if(head && head.conf>.35 && p && Math.hypot(head.x-p.x,head.y-p.y)<Math.max(head.w,head.h))verified.add(p.segment);
       }
-      return boxes.map(([shaft,head,hand],i)=>{
+      const fuse=()=>boxes.map(([shaft,head,hand],i)=>{
         if(head && head.conf>.22 && head.x>=0 && head.y>=0 && head.x<c.width && head.y<c.height)
           return {x:head.x,y:head.y,kind:'검출 후보',source:'head'};
         const p=motion[i];
@@ -544,6 +599,29 @@
           if(boxes[j][1]?.conf>.28 && motion[j]?.segment===p.segment && Math.hypot(motion[j].x-boxes[j][1].x,motion[j].y-boxes[j][1].y)<Math.max(c.width,c.height)*.035)return p;
         return null;
       });
+      let points=fuse();
+      const coarseTop=detectPhases(boxes,points).top;
+      if(coarseTop!=null){
+        for(let i=coarseTop+1;i<Math.min(n,coarseTop+17);i++){
+          if(boxes[i].length) continue;
+          state("다운스윙 정밀 분석 · 샘플 "+i);
+          await seek(stamp(i));
+          boxes[i]=await clubDetector.detect(v);
+        }
+        points=fuse();
+      }
+      for(let i=0;i<n;){
+        if(points[i]){i++;continue;}
+        const start=i;
+        while(i<n && !points[i]) i++;
+        const left=points[start-1],right=points[i],count=i-start;
+        if(!left || !right || count>2 || Math.hypot(left.x-right.x,left.y-right.y)>Math.max(c.width,c.height)*.18) continue;
+        for(let j=start;j<i;j++){
+          const t=(j-start+1)/(count+1);
+          points[j]={x:left.x+(right.x-left.x)*t,y:left.y+(right.y-left.y)*t,kind:"추정"};
+        }
+      }
+      return {points,phases:detectPhases(boxes,points)};
     }
     async function track(start, end, dir, out) {
       const seed = anchors.get(start),
@@ -665,6 +743,7 @@
       if (!anchors.size || busy) return;
       busy = true;
       picking = false;
+      const started=performance.now();
       state("추적 중");
       const back = index,
         n = Number(slider.max) + 1,
@@ -674,13 +753,14 @@
       rows = [];
       try {
         state("모델 준비 중");await clubDetector.prepare();
-        const motion = await scanMotion(n);
+        cachedMotion ??= await scanMotion(n);
+        const motion=cachedMotion.points;
         for (let j = 0; j < keys.length; j++) {
           const i = keys[j];
-          await track(i, Math.min((keys[j + 1] ?? n) - 1, i + 18), 1, forward);
+          await track(i, Math.min((keys[j + 1] ?? n) - 1, i + 5), 1, forward);
           await track(
             i,
-            Math.max((keys[j - 1] ?? -1) + 1, i - 18),
+            Math.max((keys[j - 1] ?? -1) + 1, i - 5),
             -1,
             reverse,
           );
@@ -710,7 +790,7 @@
         }
         await go(back);
         state(
-          "완료 · 전체 " +
+          "완료 · "+((performance.now()-started)/1000).toFixed(1)+"초 · 전체 " +
             n +
             "개 중 기준점 " +
             anchors.size +
