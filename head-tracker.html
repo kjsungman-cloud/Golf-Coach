@@ -83,7 +83,7 @@
     <button id="impact">현재 시점을 임팩트로</button><button id="auto">자동 구간 복원</button></div>
     <output id="phase"></output><output id="status" role="status">원본 영상을 선택하세요.</output>
   <p>
-    주황색은 백스윙, 하늘색은 다운스윙입니다. 회색 구간은 톱 또는 임팩트 지정이 필요합니다. 노란 점은 직접 지정한 기준점, 점선은 짧은
+    주황색은 백스윙, 하늘색은 다운스윙입니다. 톱을 찾지 못하면 회색으로 표시합니다. 임팩트가 불확실하면 하늘색 선은 처음 추적이 끊긴 지점에서 멈춥니다. 노란 점은 직접 지정한 기준점, 점선은 짧은
     추정 구간입니다. 궤적을 탭하면 해당 시점으로 이동합니다.
   </p>
   <p>첫 실행 시 모델 약 40MB를 받습니다. 영상은 기기에서 분석합니다. <a href="https://github.com/nishsm/golf-club-detection-swingtrace">SwingTrace · AGPL-3.0</a></p>
@@ -111,7 +111,14 @@
     let cachedMotion, topSample, impactSample;
     function boundaries() {
       const phases = cachedMotion?.phases || {};
-      return {top:topSample ?? phases.top, impact:impactSample ?? phases.impact};
+      const top=topSample ?? phases.top, impact=impactSample ?? phases.impact;
+      let end=impact ?? Infinity;
+      if(top!=null && impact==null){
+        end=top;
+        // Stop at loss of the head. A later detection may belong to the finish.
+        for(let i=top+1;i<rows.length && rows[i];i++) end=i;
+      }
+      return {top,impact,end};
     }
     for(const id of ["top","impact","auto"]) el(id).onclick = () => {
       const {top,impact}=boundaries();
@@ -169,15 +176,15 @@
       }
       ctx.drawImage(v, 0, 0, c.width, c.height);
       const k = c.width / 900;
-      const {top,impact}=boundaries();
+      const {top,impact,end}=boundaries();
       const paths=new Map();
-      for(let i=1;i<=Math.min(rows.length-1,limit,impact??Infinity);i++){
+      for(let i=1;i<=Math.min(rows.length-1,limit,end);i++){
         const a=rows[i-1], b=rows[i];
         if(!a || !b) continue;
         if(a.source==="motion" && b.source==="motion" && a.segment!==b.segment) continue;
         if(!(a.kind==="기준점" && b.kind==="기준점") &&
           Math.hypot(a.x-b.x,a.y-b.y)>Math.max(c.width,c.height)*.22) continue;
-        const color=top==null ? "#d2d6dc" : i<=top ? "#ff8200" : impact==null ? "#d2d6dc" : "#55deff";
+        const color=top==null ? "#d2d6dc" : i<=top ? "#ff8200" : "#55deff";
         const dashed=a.kind==="추정" || b.kind==="추정";
         const key=color+dashed;
         if(!paths.has(key)) paths.set(key,{color,dashed,path:new Path2D()});
@@ -301,7 +308,7 @@
       let best = -1,
         d = (24 * c.width) / b.width;
       rows.forEach((p, i) => {
-        if (!p || i>(boundaries().impact??Infinity)) return;
+        if (!p || i>boundaries().end) return;
         const r = Math.hypot(x - p.x, y - p.y);
         if (r < d) {
           best = i;
