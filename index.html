@@ -37,7 +37,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;b
   <label>파일 fps <input id="ft" type="number" placeholder="자동" min="10" max="480"></label>
   <label>분석 fps <select id="afps"><option value="30">30</option><option value="60" selected>60(권장)</option><option value="120">120</option></select></label>
   <label><input type="checkbox" id="det" checked> 정밀 발·손</label>
-  <label>궤적 끝 <select id="ctl"><option value="0">임팩트</option><option value="0.15" selected>+0.15초</option><option value="0.3">+0.3초</option><option value="0.5">+0.5초</option></select></label>
+  <label>궤적 끝 <select id="ctl"><option value="0">임팩트</option><option value="0.3">+0.3초</option><option value="0.6" selected>+0.6초</option><option value="1.0">+1.0초</option><option value="2.0">피니시까지</option></select></label>
   <label>떨림 보정 <select id="flt"><option value="0">끔</option><option value="1">약</option><option value="2" selected>보통</option><option value="3">강</option></select></label>
   <button id="go" class="p">분석 시작</button>
 </div>
@@ -290,7 +290,7 @@ function estSh(a,b,W,H){const R=6,X=[[Math.round(W*.06),Math.round(W*.25)],[Math
 const pseg=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy||1,t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/l));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)};
 function trackClub(G,W,H,vw,vh,club,P,n){
   const RO=ROI.w>1?ROI:{x:0,y:0,w:vw,h:vh};
-  const k=W/RO.w,T0=P.T0*k,R0=(club==='D'?1.8:club==='P'?1.35:1.5)*T0,F=G.map(g=>blur3(g,W,H)),Sx=[0],Sy=[0],TH=club==='P'?9:18,mm=Math.max(1,Math.round(1/(dtp()*30)));
+  const k=W/RO.w,T0=P.T0*k,R0=(club==='D'?1.8:club==='P'?1.35:1.5)*T0,F=G.map(g=>blur3(g,W,H)),Sx=[0],Sy=[0],TH=club==='P'?9:18,mm=Math.max(1,Math.round(1/(dtp()*30))),bk0=(hands(P.top)[0]-hands(P.a)[0]<0?1:-1);
   for(let i=1;i<n;i++){const[dx,dy]=estSh(F[i-1],F[i],W,H);Sx.push(Sx[i-1]+dx);Sy.push(Sy[i-1]+dy)}
   const gv=(j,x,y)=>{const xx=x+Sx[j],yy=y+Sy[j];return xx<0||yy<0||xx>=W||yy>=H?NaN:F[j][yy*W+xx]};
   const H2=i=>{const h=hands(i);return[(h[0]-RO.x)*k,(h[1]-RO.y)*k]},L2=(i,q)=>[(J(i,q)[0]-RO.x)*k,(J(i,q)[1]-RO.y)*k],MP=[],MR=[];
@@ -352,7 +352,7 @@ function trackClub(G,W,H,vw,vh,club,P,n){
     idx.forEach((i,j)=>{const cc=cand[i],u=cc.map(o=>1.2*Math.abs(o.d/r-1)-.6*Math.min(1,o.c/50)-1.2*o.s);
       if(!j){cost.push(u);back.push(cc.map(()=>-1));return}
       const pc=cand[idx[j-1]],g=Math.sqrt(i-idx[j-1]),cj=[],bj=[];
-      cc.forEach((o,q)=>{let bt=1e18,bq=0;pc.forEach((p,w)=>{const gf=i-idx[j-1],lim=40*dtp()*gf,dA=Math.abs(wr(o.t-p.t)),dP=Math.hypot(o.x-p.x,o.y-p.y)/r,limP=41*dtp()*gf*1.0+.3;const t=cost[j-1][w]+(ac(wr(o.t-p.t))+.3*Math.hypot(o.x-p.x,o.y-p.y)/r)/g+4*Math.max(0,dA-lim*1.3)+3*Math.max(0,dP-limP);if(t<bt){bt=t;bq=w}});cj.push(bt+u[q]);bj.push(bq)});
+      cc.forEach((o,q)=>{let bt=1e18,bq=0;pc.forEach((p,w)=>{const gf=i-idx[j-1],lim=40*dtp()*gf,dA=Math.abs(wr(o.t-p.t)),dP=Math.hypot(o.x-p.x,o.y-p.y)/r,limP=41*dtp()*gf*1.0+.3;const t=cost[j-1][w]+(ac(wr(o.t-p.t))+.3*Math.hypot(o.x-p.x,o.y-p.y)/r)/g+4*Math.max(0,dA-lim*1.3)+3*Math.max(0,dP-limP)+3*Math.max(0,-((i<=P.top?1:-1)*bk0)*wr(o.t-p.t)-.12);if(t<bt){bt=t;bq=w}});cj.push(bt+u[q]);bj.push(bq)});
       cost.push(cj);back.push(bj)});
     let q=0,bm=1e18;cost[idx.length-1].forEach((x,w)=>{if(x<bm){bm=x;q=w}});
     const out=new Array(n).fill(null);for(let j=idx.length-1;j>=0;j--){out[idx[j]]=cand[idx[j]][q];q=back[j][q]}return out}
@@ -377,7 +377,7 @@ function trackClub(G,W,H,vw,vh,club,P,n){
     if(x<-.05*vw||x>1.05*vw||y<-.05*vh||y>1.05*vh){brk=true;return}res.push({t:(i+.5)*dt,x,y,b:brk?1:0,i,tt,d});brk=false};
   const addrFix=kk[0]===P.a&&AH;if(!addrFix){const h0=H2(f0),fx=(h0[0]+Math.cos(th[0])*dd2[0])/k+RO.x,fy=(h0[1]+Math.sin(th[0])*dd2[0])/k+RO.y;for(let i=Math.max(0,P.a);i<f0;i++)res.push({t:(i+.5)*dt,x:fx,y:fy,b:0})}
   kk.forEach((i,q)=>{pt(i,th[q],dd2[q]);if(q===0&&addrFix){const nx=kk[1];for(let j=i+1;j<nx;j++)res.push({t:(j+.5)*dt,x:res[0].x,y:res[0].y,b:0});return}if(q<kk.length-1){const nx=kk[q+1],gp=nx-i;
-    if(gp<=((i>=P.top&&nx<=P.imp+3)?14:4)){for(let j=i+1;j<nx;j++){const u=(j-i)/gp;pt(j,th[q]+(th[q+1]-th[q])*u,dd2[q]+(dd2[q+1]-dd2[q])*u)}}else brk=true}});
+    if(gp<=((i>=P.top&&nx<=P.imp+3)?14:(i>=P.imp-2?8:4))){for(let j=i+1;j<nx;j++){const u=(j-i)/gp;pt(j,th[q]+(th[q+1]-th[q])*u,dd2[q]+(dd2[q+1]-dd2[q])*u)}}else brk=true}});
   // 연속 구간의 각도·반경을 양방향 필터로 한 번 더 다듬기(꼭대기 근처 흔들림 제거, 빠른 구간은 보존)
   {let q=0;while(q<res.length){if(res[q].tt===undefined){q++;continue}let e=q+1;while(e<res.length&&res[e].tt!==undefined&&!res[e].b)e++;
     if(e-q>=6&&!globalThis.NOSM){const T=res.slice(q,e).map(p=>p.tt),Dd=res.slice(q,e).map(p=>p.d),T2=zp(T,dtp(),3,1),D2=zp(Dd,dtp(),3,1);
