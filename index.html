@@ -21,6 +21,7 @@ label{font-size:13px;display:flex;gap:6px;align-items:center}
 .card b.t{font-size:15px}.card .d{font-size:13px;opacity:.9;margin-top:4px}
 table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;border-bottom:1px solid var(--bd);text-align:left}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+#ahm[hidden]{display:none!important}
 .act,.on{background:var(--ac)!important;color:#fff!important;border-color:var(--ac)!important}#sheet img{width:100%;border-radius:8px;margin-top:6px}.score{font-size:34px;font-weight:700}.small{font-size:12px;opacity:.75}
 </style>
 </head>
@@ -62,12 +63,18 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;b
 <div id="res"></div>
 <p class="small">단일 2D 영상 기반의 추정치입니다. 정면과 후방을 각각 촬영해 두 번 분석하면 더 완전합니다. 통증·부상이 있으면 전문 코치/의료진과 상담하세요.</p>
 
+<div id="ahm" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:50;display:flex;flex-direction:column;padding:10px;gap:8px">
+  <div style="color:#fff;font-size:14px;line-height:1.4">① 아래 슬라이더로 <b>어드레스 장면</b>을 맞추고 ② 클럽 <b>헤드</b>를 탭(끌어서 미세 조정, 오른쪽 위 돋보기 확인) ③ 확인</div>
+  <canvas id="ahc" style="width:100%;flex:1;min-height:0;touch-action:none;background:#000;border-radius:8px"></canvas>
+  <input type="range" id="ahs" min="0" max="1000" value="0" style="width:100%">
+  <div style="display:flex;gap:8px"><button id="ahok" class="p" style="flex:1">확인</button><button id="ahcancel" style="flex:1">취소</button></div>
+</div>
 <script type="module">
 const $=id=>document.getElementById(id);
 const v=$('v'),c=$('c'),ctx=c.getContext('2d'),st=$('st');
 const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task';
-let AHSRC='',lm=null,S=null,dt=1/30,PH=null,GF=[],CT=null,LAST=null,LASTC='',W3=[],KEYS=[],MD=[],AHM=null,SF=1,FT=30,ROI={x:0,y:0,w:0,h:0},GW=320,GH=180;
+let curBlob=null,AHSRC='',lm=null,S=null,dt=1/30,PH=null,GF=[],CT=null,LAST=null,LASTC='',W3=[],KEYS=[],MD=[],AHM=null,SF=1,FT=30,ROI={x:0,y:0,w:0,h:0},GW=320,GH=180;
 const dtp=()=>dt/SF;
 
 // ---------- 지식베이스: [하한,상한,허용폭,가중치, 낮을때[제목,교정,드릴], 높을때[...]] ----------
@@ -161,6 +168,22 @@ function filt(F,scale){const m=FL[+$('flt').value],out=F.map(f=>f.map(p=>p.slice
 const cr=(p0,p1,p2,p3,u)=>.5*(2*p1+(-p0+p2)*u+(2*p0-5*p1+4*p2-p3)*u*u+(-p0+3*p1-3*p2+p3)*u*u*u);
 
 // ---------- 분석 ----------
+// ---------- MP4 헤더에서 파일 fps를 직접 읽기 (슬로모션 영상 판별) ----------
+function parseMoov(buf){const dv=new DataView(buf),u8=new Uint8Array(buf),tr=[];let cur=null;
+  const ty=o=>String.fromCharCode(u8[o+4],u8[o+5],u8[o+6],u8[o+7]);
+  const walk=(o,end)=>{while(o+8<=end){let size=dv.getUint32(o),type=ty(o),hs=8;if(size===1){size=Number(dv.getBigUint64(o+8));hs=16}else if(size===0)size=end-o;if(size<8)break;const b=o+hs,e=o+size;
+    if(type==='trak'){cur={};tr.push(cur);walk(b,e)}
+    else if(type==='mdia'||type==='minf'||type==='stbl')walk(b,e);
+    else if(type==='hdlr'&&cur)cur.h=String.fromCharCode(u8[b+8],u8[b+9],u8[b+10],u8[b+11]);
+    else if(type==='mdhd'&&cur){const v1=u8[b]===1;cur.ts=dv.getUint32(b+(v1?20:12));cur.dur=v1?Number(dv.getBigUint64(b+24)):dv.getUint32(b+16)}
+    else if(type==='stts'&&cur){const c=dv.getUint32(b+4);let n=0;for(let i=0;i<c;i++)n+=dv.getUint32(b+8+i*8);cur.n=n}
+    o=e}};
+  walk(0,buf.byteLength);const t=tr.find(x=>x.h==='vide'&&x.n&&x.ts&&x.dur);return t?t.n/(t.dur/t.ts):null}
+async function mp4fps(blob){
+  try{if(!blob||!blob.slice)return null;let o=0;const sz=blob.size;
+    while(o+8<=sz){const hd=new DataView(await blob.slice(o,o+16).arrayBuffer());let size=hd.getUint32(0),type=String.fromCharCode(hd.getUint8(4),hd.getUint8(5),hd.getUint8(6),hd.getUint8(7)),hs=8;
+      if(size===1){size=Number(hd.getBigUint64(8));hs=16}else if(size===0)size=sz-o;if(size<8)break;
+      if(type==='moov')return parseMoov(await blob.slice(o+hs,o+size).arrayBuffer());o+=size}}catch(e){}return null}
 async function detectFT(){
   if(!('requestVideoFrameCallback' in v))return null;
   try{await seek(.2);v.muted=true;const ts=[];
@@ -178,9 +201,9 @@ function calcROI(boxes,vw,vh){
 async function analyze(){
   const rf=+$('fps').value||30,tg=+$('afps').value||30,vw=v.videoWidth,vh=v.videoHeight;
   st.textContent='영상 프레임 속도 확인 중…';
-  const ftIn=+$('ft').value||0;FT=ftIn||await detectFT()||rf;if(FT>rf*1.05)FT=rf;SF=Math.max(1,rf/FT);
+  const ftIn=+$('ft').value||0;let ftSrc=ftIn?'수동':'';FT=ftIn;if(!FT){FT=await mp4fps(curBlob);if(FT)ftSrc='파일 헤더'}if(!FT){FT=await detectFT();if(FT)ftSrc='재생 측정'}if(!FT){FT=rf;ftSrc='입력값 사용(자동 감지 실패)'}if(FT>rf*1.05)FT=rf;SF=Math.max(1,rf/FT);
   const stride=Math.max(1,Math.round(rf/tg));dt=stride/FT;
-  st.textContent='파일 '+Math.round(FT)+'fps · 실제 촬영 '+rf+'fps'+(SF>1.05?'(슬로모션 '+SF.toFixed(1)+'배)':'')+' · 분석 '+Math.round(rf/stride)+'fps'+(tg>rf?' (원본이 '+rf+'fps라 그 이상은 불가)':'');
+  st.textContent='파일 '+FT.toFixed(1)+'fps('+ftSrc+') · 실제 촬영 '+rf+'fps'+(SF>1.05?'(슬로모션 '+SF.toFixed(1)+'배)':'')+' · 분석 '+Math.round(rf/stride)+'fps'+(tg>rf?' (원본이 '+rf+'fps라 그 이상은 불가)':'');
   const n=Math.floor(v.duration/dt);
   await loadModel();v.pause();
   const probe=document.createElement('canvas'),pk=Math.min(1,960/Math.max(vw,vh));probe.width=Math.round(vw*pk);probe.height=Math.round(vh*pk);const pcx=probe.getContext('2d'),boxes=[];
@@ -342,15 +365,24 @@ function trackClub(G,W,H,vw,vh,club,P,n){
   for(let rr=0;rr<2;rr++){const kk=K();for(let q=1;q<kk.length-1;q++){if(!o[kk[q]])continue;let qa=q-1;while(qa>=0&&!o[kk[qa]])qa--;let qc=q+1;while(qc<kk.length&&!o[kk[qc]])qc++;if(qa<0||qc>=kk.length)continue;const a=o[kk[qa]],b=o[kk[q]],c=o[kk[qc]],u=(kk[q]-kk[qa])/(kk[qc]-kk[qa]),px=a.x+(c.x-a.x)*u,py=a.y+(c.y-a.y)*u;
     if(Math.hypot(a.x-c.x,a.y-c.y)<.6*Rm&&Math.hypot(b.x-px,b.y-py)>.3*Rm)o[kk[q]]=null}}
   const cut=club==='P'?P.fin:P.imp+Math.round(+$('ctl').value/dtp());o.forEach((p,i)=>{if(i>cut)o[i]=null});
+  if(AH&&AHSRC!=='first'&&club!=='P'){const kz=K();let near=false;for(const i of kz)if(Math.abs(i-P.imp)<=3&&Math.hypot(o[i].x-AH.x,o[i].y-AH.y)<.45*Rm)near=true;
+    if(!near&&P.imp<n){const h=H2(P.imp),x=AH.x,y=AH.y;o[P.imp]={x,y,d:Math.min(1.15*Rm,Math.max(.85*Rm,Math.hypot(x-h[0],y-h[1]))),t:Math.atan2(y-h[1],x-h[0]),c:40,s:.5};
+      for(const i of kz)if(i!==P.imp&&Math.abs(i-P.imp)<=2)o[i]=null}}
   const kk=K();if(kk.length<3)return[];
   // 각도·반경 공간에서 보간 → 손 위치 기준으로 헤드 재구성(루프/튀는 선 방지)
-  const th=[],dd2=[];let prev=null,ps=0;kk.forEach((i,j)=>{let t=o[i].t;if(prev!==null){let dl=wr(t-prev);const gp=i-kk[j-1];if(gp>=2&&Math.abs(dl)>1&&ps&&Math.sign(dl)!==ps)dl+=ps*2*Math.PI;if(Math.abs(dl)>.15)ps=Math.sign(dl);t=prev+dl}prev=t;th.push(t);dd2.push(Math.max(.85*Rm,Math.min(1.15*Rm,o[i].d)))});
+  const th=[],dd2=[];const bk=(hands(P.top)[0]-hands(P.a)[0]<0?1:-1);let prev=null;kk.forEach((i,j)=>{let t=o[i].t;if(prev!==null){let dl=wr(t-prev);const gp=i-kk[j-1],ex=(i<=P.top?1:-1)*bk;if(gp>=2&&Math.abs(dl)>1&&Math.sign(dl)!==ex)dl+=ex*2*Math.PI;t=prev+dl}prev=t;th.push(t);dd2.push(Math.max(.85*Rm,Math.min(1.15*Rm,o[i].d)))});
+  for(let it=0;it<2;it++){const t2=th.slice(),d2=dd2.slice();for(let q=1;q<kk.length-1;q++){if(kk[q+1]-kk[q-1]>6)continue;if(Math.abs(th[q]-th[q-1])>.8||Math.abs(th[q+1]-th[q])>.8)continue;t2[q]=(th[q-1]+2*th[q]+th[q+1])/4;d2[q]=(dd2[q-1]+2*dd2[q]+dd2[q+1])/4}for(let q=0;q<kk.length;q++){th[q]=t2[q];dd2[q]=d2[q]}}
   const f0=kk[0],res=[];let brk=false;
   const pt=(i,tt,d)=>{const h=H2(i),x=(h[0]+Math.cos(tt)*d)/k+RO.x,y=(h[1]+Math.sin(tt)*d)/k+RO.y;
-    if(x<-.05*vw||x>1.05*vw||y<-.05*vh||y>1.05*vh){brk=true;return}res.push({t:(i+.5)*dt,x,y,b:brk?1:0});brk=false};
+    if(x<-.05*vw||x>1.05*vw||y<-.05*vh||y>1.05*vh){brk=true;return}res.push({t:(i+.5)*dt,x,y,b:brk?1:0,i,tt,d});brk=false};
   const addrFix=kk[0]===P.a&&AH;if(!addrFix){const h0=H2(f0),fx=(h0[0]+Math.cos(th[0])*dd2[0])/k+RO.x,fy=(h0[1]+Math.sin(th[0])*dd2[0])/k+RO.y;for(let i=Math.max(0,P.a);i<f0;i++)res.push({t:(i+.5)*dt,x:fx,y:fy,b:0})}
   kk.forEach((i,q)=>{pt(i,th[q],dd2[q]);if(q===0&&addrFix){const nx=kk[1];for(let j=i+1;j<nx;j++)res.push({t:(j+.5)*dt,x:res[0].x,y:res[0].y,b:0});return}if(q<kk.length-1){const nx=kk[q+1],gp=nx-i;
-    if(gp<=((i>=P.top&&nx<=P.imp+3)?8:4)){for(let j=i+1;j<nx;j++){const u=(j-i)/gp;pt(j,th[q]+(th[q+1]-th[q])*u,dd2[q]+(dd2[q+1]-dd2[q])*u)}}else brk=true}});
+    if(gp<=((i>=P.top&&nx<=P.imp+3)?14:4)){for(let j=i+1;j<nx;j++){const u=(j-i)/gp;pt(j,th[q]+(th[q+1]-th[q])*u,dd2[q]+(dd2[q+1]-dd2[q])*u)}}else brk=true}});
+  // 연속 구간의 각도·반경을 양방향 필터로 한 번 더 다듬기(꼭대기 근처 흔들림 제거, 빠른 구간은 보존)
+  {let q=0;while(q<res.length){if(res[q].tt===undefined){q++;continue}let e=q+1;while(e<res.length&&res[e].tt!==undefined&&!res[e].b)e++;
+    if(e-q>=6&&!globalThis.NOSM){const T=res.slice(q,e).map(p=>p.tt),Dd=res.slice(q,e).map(p=>p.d),T2=zp(T,dtp(),3,1),D2=zp(Dd,dtp(),3,1);
+      for(let u=q;u<e;u++){const h=H2(res[u].i);res[u].x=(h[0]+Math.cos(T2[u-q])*D2[u-q])/k+RO.x;res[u].y=(h[1]+Math.sin(T2[u-q])*D2[u-q])/k+RO.y}}
+    q=e}}
   return res}
 function dens(P){const o=[];let g=0;
   for(let i=0;i<P.length;i++){
@@ -626,14 +658,33 @@ async function still(){
 $('shot').onclick=()=>still().catch(e=>{$('shot').disabled=false;st.textContent='오류: '+e.message});
 
 
-// ---------- 어드레스 헤드 수동 지정 ----------
-let ahMode=false;
-$('ah').onclick=()=>{if(AHM){AHM=null;$('ah').textContent='📍 어드레스 헤드 지정';st.textContent='어드레스 헤드 지정을 해제했습니다(자동 검출).';return}
-  ahMode=true;v.pause();$('ah').classList.add('on');st.textContent='영상을 어드레스(첫 장면)에 맞춘 뒤, 클럽 헤드를 탭하세요.'};
-$('box').addEventListener('pointerdown',e=>{if(!ahMode||!v.videoWidth)return;e.preventDefault();e.stopPropagation();
-  const r=v.getBoundingClientRect(),sc=Math.min(r.width/v.videoWidth,r.height/v.videoHeight),ox=(r.width-v.videoWidth*sc)/2,oy=(r.height-v.videoHeight*sc)/2;
-  AHM={x:(e.clientX-r.left-ox)/sc,y:(e.clientY-r.top-oy)/sc};ahMode=false;$('ah').classList.remove('on');$('ah').textContent='📍 지정됨(해제)';st.textContent='어드레스 헤드가 지정되었습니다. “분석 시작”을 누르세요.'},true);
-$('f').onchange=e=>{const f=e.target.files[0];if(f){v.src=URL.createObjectURL(f);S=null;PH=null;W3=[];MD=[];CT=null;AHM=null;$('ah').textContent='📍 어드레스 헤드 지정';CD=null;GF=[];$('sheet').innerHTML='';$('res').innerHTML='';$('ph').innerHTML='';st.textContent='불러옴: '+f.name}};
+// ---------- 어드레스 헤드 수동 지정 (전용 화면: 영상 컨트롤 없이 확대 보기) ----------
+let AHT=null,ahOpen=false;
+function ahDraw(){
+  const c=$('ahc'),g=c.getContext('2d');c.width=c.clientWidth||360;c.height=c.clientHeight||520;g.fillStyle='#000';g.fillRect(0,0,c.width,c.height);
+  if(!v.videoWidth)return;const sc=Math.min(c.width/v.videoWidth,c.height/v.videoHeight),ox=(c.width-v.videoWidth*sc)/2,oy=(c.height-v.videoHeight*sc)/2;
+  g.drawImage(v,ox,oy,v.videoWidth*sc,v.videoHeight*sc);
+  if(AHT){const x=ox+AHT.x*sc,y=oy+AHT.y*sc;g.strokeStyle='#ffe678';g.lineWidth=2;g.beginPath();g.arc(x,y,14,0,7);g.moveTo(x-24,y);g.lineTo(x-6,y);g.moveTo(x+6,y);g.lineTo(x+24,y);g.moveTo(x,y-24);g.lineTo(x,y-6);g.moveTo(x,y+6);g.lineTo(x,y+24);g.stroke();
+    // 돋보기: 손가락에 가리지 않도록 반대쪽 위 모서리에 3배 추가 확대
+    const R=60,lx=x<c.width/2?c.width-R-10:R+10,ly=R+10,rv=R/(sc*3);g.save();g.beginPath();g.arc(lx,ly,R,0,7);g.clip();
+    g.drawImage(v,AHT.x-rv,AHT.y-rv,2*rv,2*rv,lx-R,ly-R,2*R,2*R);g.restore();
+    g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.arc(lx,ly,R,0,7);g.stroke();g.strokeStyle='#ffe678';g.beginPath();g.moveTo(lx-10,ly);g.lineTo(lx+10,ly);g.moveTo(lx,ly-10);g.lineTo(lx,ly+10);g.stroke()}
+}
+function ahClose(){ahOpen=false;$('ahm').hidden=true;document.body.style.overflow=''}
+$('ah').onclick=()=>{
+  if(AHM){AHM=null;AHT=null;$('ah').textContent='📍 어드레스 헤드 지정';st.textContent='어드레스 헤드 지정을 해제했습니다(자동 검출).';return}
+  if(!v.videoWidth){st.textContent='먼저 영상을 선택하세요.';return}
+  v.pause();AHT=null;ahOpen=true;$('ahm').hidden=false;document.body.style.overflow='hidden';
+  $('ahs').value=Math.round(v.currentTime/v.duration*1000);ahDraw()};
+$('ahs').oninput=()=>{v.currentTime=Math.max(0,Math.min(v.duration-.02,$('ahs').value/1000*v.duration))};
+v.addEventListener('seeked',()=>{if(ahOpen)ahDraw()});
+{const c=$('ahc'),pos=e=>{const r=c.getBoundingClientRect(),sc=Math.min(c.width/v.videoWidth,c.height/v.videoHeight),ox=(c.width-v.videoWidth*sc)/2,oy=(c.height-v.videoHeight*sc)/2;AHT={x:(e.clientX-r.left-ox)/sc,y:(e.clientY-r.top-oy)/sc};ahDraw()};
+  let dn=false;c.addEventListener('pointerdown',e=>{e.preventDefault();dn=true;c.setPointerCapture(e.pointerId);pos(e)});
+  c.addEventListener('pointermove',e=>{if(dn)pos(e)});['pointerup','pointercancel'].forEach(t=>c.addEventListener(t,()=>dn=false))}
+$('ahok').onclick=()=>{if(!AHT){st.textContent='영상에서 클럽 헤드를 탭해 주세요.';return}
+  AHM={x:AHT.x,y:AHT.y};ahClose();$('ah').textContent='📍 지정됨(해제)';st.textContent='어드레스 헤드가 지정되었습니다. “분석 시작”을 누르세요.'};
+$('ahcancel').onclick=ahClose;
+$('f').onchange=e=>{const f=e.target.files[0];if(f){curBlob=f;v.src=URL.createObjectURL(f);S=null;PH=null;W3=[];MD=[];CT=null;AHM=null;AHT=null;$('ah').textContent='📍 어드레스 헤드 지정';CD=null;GF=[];$('sheet').innerHTML='';$('res').innerHTML='';$('ph').innerHTML='';st.textContent='불러옴: '+f.name}};
 $('go').onclick=async()=>{
   if(!v.videoWidth){st.textContent='먼저 영상을 선택하세요.';return}
   $('go').disabled=true;
