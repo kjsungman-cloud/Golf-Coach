@@ -1,0 +1,1019 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>클럽헤드 추적 시험판</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 20px auto;
+      padding: 0 16px;
+      max-width: 940px;
+      font:
+        16px/1.5 system-ui,
+        sans-serif;
+      color: #18352b;
+      background: #f6faf7;
+    }
+    h1 {
+      font-size: 24px;
+    }
+    canvas {
+      display: block;
+      max-width: 100%;
+      max-height: 62vh;
+      margin: auto;
+      background: #17251f;
+      touch-action: manipulation;
+    }
+    button,
+    input {
+      font: inherit;
+    }
+    button {
+      margin: 4px 2px;
+      padding: 7px 12px;
+      border: 1px solid #9db5a6;
+      background: white;
+      border-radius: 6px;
+    }
+    button:disabled {
+      opacity: 0.45;
+    }
+    input[type="range"] {
+      width: 100%;
+    }
+    output {
+      display: block;
+      min-height: 1.5em;
+    }
+    video {
+      display: none;
+    }
+  </style>
+  <h1>클럽헤드 추적 시험판 · 스윙 궤적 5판</h1>
+  <input id="file" type="file" accept="video/*" />
+  <p>
+    헤드가 선명한 시점을 고르고 헤드 중심을 탭하세요. 놓친 구간 뒤에 기준점을 더
+    찍으면 양쪽에서 추적합니다.
+  </p>
+  <video id="video" playsinline muted preload="auto"></video
+  ><canvas id="screen" width="640" height="360"></canvas>
+  <input
+    id="time"
+    type="range"
+    min="0"
+    max="0"
+    value="0"
+    step="1"
+    disabled
+  /><output id="position"></output>
+  <button id="prev">이전 샘플</button><button id="next">다음 샘플</button>
+  <label><input type="checkbox" id="zoom" />기준점 2× 확대</label>
+  <button id="mark">기준점 찍기</button
+  ><button id="remove">기준점 삭제</button
+  ><button id="run">추적 실행</button
+  ><button id="png">궤적 사진 저장</button
+  ><button id="movie">궤적 영상 저장</button>
+  <div><button id="top">현재 시점을 백스윙 톱으로</button>
+    <button id="impact">현재 시점을 임팩트로</button><button id="auto">자동 구간 복원</button></div>
+    <output id="phase"></output><output id="status" role="status">원본 영상을 선택하세요.</output>
+  <p>
+    주황색은 백스윙, 하늘색은 다운스윙입니다. 톱을 찾지 못하면 회색으로 표시합니다. 임팩트가 불확실하면 하늘색 선은 처음 추적이 끊긴 지점에서 멈춥니다. 노란 점은 직접 지정한 기준점, 점선은 짧은
+    추정 구간입니다. 궤적을 탭하면 해당 시점으로 이동합니다.
+  </p>
+  <p>첫 실행 시 모델 약 40MB를 받습니다. 영상은 기기에서 분석합니다. <a href="https://github.com/nishsm/golf-club-detection-swingtrace">SwingTrace · AGPL-3.0</a></p>
+  <script src="head-network.js"></script>
+  <script>
+    "use strict";
+    const el = (id) => document.getElementById(id),
+      v = el("video"),
+      c = el("screen"),
+      ctx = c.getContext("2d"),
+      slider = el("time");
+    const small = document.createElement("canvas"),
+      sc = small.getContext("2d", { willReadFrequently: true });
+    const fine = document.createElement("canvas"),
+      fc = fine.getContext("2d", { willReadFrequently: true });
+    const hz = 30,
+      anchors = new Map();
+    let rows = [],
+      index = 0,
+      busy = false,
+      picking = true,
+      url = "",
+      ready = false,
+      serial = 0;
+    let cachedMotion, topSample, impactSample;
+    function boundaries() {
+      const phases = cachedMotion?.phases || {};
+      const top=topSample ?? phases.top, impact=impactSample ?? phases.impact;
+      let end=impact ?? Infinity;
+      if(top!=null && impact==null){
+        end=top;
+        // Stop at loss of the head. A later detection may belong to the finish.
+        for(let i=top+1;i<rows.length && rows[i];i++) end=i;
+      }
+      return {top,impact,end};
+    }
+    for(const id of ["top","impact","auto"]) el(id).onclick = () => {
+      const {top,impact}=boundaries();
+      if(id==="top" && impact!=null && index>=impact) return state("임팩트 이전 시점을 고르세요.");
+      if(id==="impact" && top!=null && index<=top) return state("톱 이후 시점을 고르세요.");
+      if(id==="top") topSample=index;
+      if(id==="impact") impactSample=index;
+      if(id==="auto") topSample=impactSample=null;
+      paint();
+      state("구간 표시를 갱신했습니다.");
+    };
+    function state(msg) {
+      if (msg) el("status").textContent = msg;
+      for (const id of ["mark","remove","run","top","impact","auto","png","movie"])
+        el(id).disabled = busy || !ready;
+      el("zoom").disabled = busy || !ready;
+      el("file").disabled = busy;
+      slider.disabled = busy || !ready;
+      el("prev").disabled=slider.disabled || index<=0;
+      el("next").disabled=slider.disabled || index>=Number(slider.max);
+      el("run").disabled ||= !anchors.size;
+      el("remove").disabled ||= !anchors.has(index);
+      for (const id of ["png","movie","top","impact","auto"]) el(id).disabled ||= !rows.length;
+      el("movie").disabled ||= !window.MediaRecorder || !c.captureStream;
+    }
+    function stamp(i) {
+      return Math.min(v.duration - 0.001, (i + 0.5) / hz);
+    }
+    function seek(t) {
+      if (Math.abs(v.currentTime - t) < 0.0001 && v.readyState >= 2)
+        return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const end = () => {
+            clearTimeout(timer);
+            v.removeEventListener("seeked", done);
+          },
+          done = () => {
+            end();
+            resolve();
+          },
+          timer = setTimeout(() => {
+            end();
+            reject(Error("영상 탐색 시간 초과"));
+          }, 6000);
+        v.addEventListener("seeked", done);
+        v.currentTime = t;
+      });
+    }
+    function paint(limit = Infinity) {
+      if (!ready) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (picking && el("zoom").checked && zoomCenter) {
+        const z = zoomBox();
+        ctx.setTransform(2, 0, 0, 2, -z.x * 2, -z.y * 2);
+      }
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      const k = c.width / 900;
+      const {top,impact,end}=boundaries();
+      const paths=new Map();
+      for(let i=1;i<=Math.min(rows.length-1,limit,end);i++){
+        const a=rows[i-1], b=rows[i];
+        if(!a || !b) continue;
+        if(a.source==="motion" && b.source==="motion" && a.segment!==b.segment) continue;
+        if(!(a.kind==="기준점" && b.kind==="기준점") &&
+          Math.hypot(a.x-b.x,a.y-b.y)>Math.max(c.width,c.height)*(b.source==="streak"?.38:.22)) continue;
+        const color=top==null ? "#d2d6dc" : i<=top ? "#ff8200" : "#55deff";
+        const dashed=a.kind==="추정" || b.kind==="추정";
+        const key=color+dashed;
+        if(!paths.has(key)) paths.set(key,{color,dashed,path:new Path2D()});
+        const path=paths.get(key).path;
+        path.moveTo(a.x,a.y); path.lineTo(b.x,b.y);
+      }
+      ctx.save();
+      ctx.lineWidth=9*k; ctx.lineCap="round";
+      for(const {color,dashed,path} of paths.values()){
+        ctx.shadowColor=ctx.strokeStyle=color;ctx.shadowBlur=6*k;
+        ctx.setLineDash(dashed?[2*k,13*k]:[]);ctx.stroke(path);
+      }
+      ctx.restore();
+      if(rows.length){
+        const time=i=>i==null?"직접 지정 필요":stamp(i).toFixed(2)+"초";
+        el("phase").textContent="백스윙 톱 "+time(top)+" · 임팩트 "+time(impact);
+      }
+      const p = anchors.get(index) || rows[index];
+      if (p) {
+        ctx.strokeStyle = anchors.has(index) ? "#ffd04d" : "#fff";
+        ctx.lineWidth = 2 * k;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7 * k, 0, 7);
+        ctx.stroke();
+      }
+      el("position").textContent =
+        stamp(index).toFixed(3) +
+        "초 · 분석 샘플 " +
+        index +
+        " · " +
+        (anchors.has(index) ? "기준점" : p?.kind || "미확인");
+    }
+    async function go(i) {
+      zoomCenter = null;
+      const ticket = ++serial;
+      index = Number(i);
+      slider.value = index;
+      await seek(stamp(index));
+      if (ticket === serial) {
+        paint();
+        state();
+      }
+    }
+    el("prev").onclick=()=>go(Math.max(0,index-1)).catch(e=>state(e.message));
+    el("next").onclick=()=>go(Math.min(Number(slider.max),index+1)).catch(e=>state(e.message));
+    slider.oninput = () => go(slider.value).catch((e) => state(e.message));
+    el("file").onchange = () => {
+      if (!el("file").files[0]) return;
+      ready = false;
+      cachedMotion=topSample=impactSample=null;
+      el("phase").textContent="";
+      anchors.clear();
+      rows = [];
+      index = 0;
+      picking = true;
+      slider.value = 0;
+      state("영상 여는 중");
+      if (url) URL.revokeObjectURL(url);
+      v.src = url = URL.createObjectURL(el("file").files[0]);
+    };
+    v.onerror = () => {
+      ready = false;
+      state("브라우저가 영상을 해독하지 못했습니다.");
+    };
+    v.onloadeddata = async () => {
+      if (ready || !Number.isFinite(v.duration)) return;
+      if (!v.videoWidth || !v.videoHeight) {
+        state(
+          "영상 화면을 해독하지 못했습니다. HEVC 지원 브라우저 또는 H.264 MP4를 사용하세요.",
+        );
+        return;
+      }
+      ready = true;
+      c.width = v.videoWidth;
+      c.height = v.videoHeight;
+      const k = Math.min(1, 640 / Math.max(c.width, c.height));
+      small.width = Math.round(c.width * k);
+      small.height = Math.round(c.height * k);
+      slider.max = Math.max(0, Math.ceil(v.duration * hz - 0.5) - 1);
+      await go(0);
+      state("헤드 중심을 탭하세요.");
+    };
+    let zoomCenter = null;
+    function zoomBox() {
+      return {
+        x: Math.max(0, Math.min(c.width / 2, zoomCenter.x - c.width / 4)),
+        y: Math.max(0, Math.min(c.height / 2, zoomCenter.y - c.height / 4)),
+      };
+    }
+    el("zoom").onchange = () => {
+      zoomCenter = null;
+      picking = true;
+      paint();
+      state("확대할 헤드 주변을 탭하세요.");
+    };
+    c.onclick = (e) => {
+      if (!ready || busy) return;
+      const b = c.getBoundingClientRect();
+      let x = ((e.clientX - b.left) * c.width) / b.width,
+        y = ((e.clientY - b.top) * c.height) / b.height;
+      if (picking && el("zoom").checked) {
+        if (!zoomCenter) {
+          zoomCenter = { x, y };
+          paint();
+          state("확대 화면에서 헤드 중심을 탭하세요.");
+          return;
+        }
+        const z = zoomBox();
+        x = z.x + x / 2;
+        y = z.y + y / 2;
+        zoomCenter = null;
+      }
+      if (picking) {
+        anchors.set(index, { x, y, kind: "기준점" });
+        if(rows.length) rows[index]=anchors.get(index);
+        picking = false;
+        paint();
+        state(rows.length ? "현재 샘플의 헤드 위치를 교정했습니다." : "기준점 저장 · 추적을 실행하세요.");
+        return;
+      }
+      let best = -1,
+        d = (24 * c.width) / b.width;
+      rows.forEach((p, i) => {
+        if (!p || i>boundaries().end) return;
+        const r = Math.hypot(x - p.x, y - p.y);
+        if (r < d) {
+          best = i;
+          d = r;
+        }
+      });
+      if (best >= 0) go(best).catch((e) => state(e.message));
+    };
+    el("mark").onclick = () => {
+      picking = true;
+      state("현재 화면의 헤드 중심을 탭하세요.");
+    };
+    el("remove").onclick = () => {
+      anchors.delete(index);
+      rows = [];
+      picking = true;
+      paint();
+      state("기준점을 삭제했습니다.");
+    };
+    function gray(data, w, h) {
+      const a = new Uint8Array(w * h);
+      for (let i = 0; i < a.length; i++)
+        a[i] =
+          (77 * data[i * 4] + 150 * data[i * 4 + 1] + 29 * data[i * 4 + 2]) >>
+          8;
+      return a;
+    }
+    function patch(a, w, h, x, y, step) {
+      x = Math.round(x);
+      y = Math.round(y);
+      if (
+        x < 3 * step ||
+        x >= w - 3 * step ||
+        y < 3 * step ||
+        y >= h - 3 * step
+      )
+        return null;
+      const t = [];
+      let sum = 0;
+      for (let j = -3; j <= 3; j++)
+        for (let i = -3; i <= 3; i++) {
+          const z = a[(y + j * step) * w + x + i * step];
+          t.push(z);
+          sum += z;
+        }
+      const m = sum / 49;
+      return t.map((z) => z - m);
+    }
+    function score(a, w, x, y, t, step) {
+      let dot = 0,
+        sum = 0,
+        sq = 0,
+        j = 0;
+      for (let dy = -3; dy <= 3; dy++)
+        for (let dx = -3; dx <= 3; dx++) {
+          const z = a[(y + dy * step) * w + x + dx * step];
+          dot += t[j++] * z;
+          sum += z;
+          sq += z * z;
+        }
+      return dot / Math.sqrt(Math.max(1, sq - (sum * sum) / 49));
+    }
+    function unit(t) {
+      if (!t) return null;
+      const n = Math.hypot(...t);
+      return n < 15 ? null : t.map((x) => x / n);
+    }
+    function find(a, w, h, t, px, py, r, stride, step) {
+      let best = null;
+      const edge = 3 * step;
+      for (
+        let y = Math.max(edge, Math.round(py - r));
+        y <= Math.min(h - edge - 1, py + r);
+        y += stride
+      )
+        for (
+          let x = Math.max(edge, Math.round(px - r));
+          x <= Math.min(w - edge - 1, px + r);
+          x += stride
+        ) {
+          const s = score(a, w, x, y, t, step);
+          if (!best || s > best.s) best = { x, y, s };
+        }
+      return best;
+    }
+    // Align neighboring frames on a sparse grid, limiting the influence of the golfer.
+    function backgroundShift(frame, other, w, h) {
+      let best = Infinity,
+        offset = 0;
+      for (let dy = -5; dy <= 5; dy++)
+        for (let dx = -5; dx <= 5; dx++) {
+          let cost = 0,
+            shift = dy * w + dx;
+          for (let y = 10; y < h - 10; y += 13)
+            for (let x = 10; x < w - 10; x += 13) {
+              const i = y * w + x;
+              cost += Math.min(22, Math.abs(frame[i] - other[i + shift]));
+            }
+          if (cost < best) {
+            best = cost;
+            offset = shift;
+          }
+        }
+      return offset;
+    }
+    function movingHeads(before, frame, after, w, h) {
+      const left = backgroundShift(frame, before, w, h),
+        right = backgroundShift(frame, after, w, h);
+      const stride = w + 1,
+        sum = new Uint32Array(stride * (h + 1));
+      let mx = 0,
+        my = 0,
+        mass = 0;
+      for (let y = 6; y < h - 6; y++) {
+        let line = 0;
+        for (let x = 6; x < w - 6; x++) {
+          const i = y * w + x,
+            a = frame[i] - before[i + left],
+            b = frame[i] - after[i + right];
+          const change =
+            a * b > 0
+              ? Math.max(0, Math.min(75, Math.abs(a), Math.abs(b)) - 14)
+              : 0;
+          line += change;
+          const j = (y + 1) * stride + x + 1;
+          sum[j] = sum[j - stride] + line;
+          mass += change;
+          mx += change * x;
+          my += change * y;
+        }
+      }
+      if (mass < 1200) return [];
+      mx /= mass;
+      my /= mass;
+      function box(x, y, r) {
+        const a = (y - r) * stride + x - r,
+          b = (y + r + 1) * stride + x - r;
+        return sum[b + 2 * r + 1] - sum[b] - sum[a + 2 * r + 1] + sum[a];
+      }
+      const peaks = [];
+      for (let y = 14; y < h - 14; y += 3)
+        for (let x = 14; x < w - 14; x += 3) {
+          const inner = box(x, y, 4),
+            outer = box(x, y, 8);
+          if (inner < 460) continue;
+          const separation = Math.hypot(x - mx, y - my);
+          const score =
+            (inner - 0.22 * (outer - inner)) * Math.min(2.4, separation / 38);
+          if (separation > Math.max(w, h) * 0.085 && score > 600)
+            peaks.push({ x, y, score });
+        }
+      peaks.sort((a, b) => b.score - a.score);
+      const candidates = [];
+      for (const p of peaks) {
+        if (candidates.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > 14))
+          candidates.push(p);
+        if (candidates.length === 10) break;
+      }
+      return candidates;
+    }
+    function selectMotion(groups, w, h, scaleX, scaleY) {
+      const paths = [];
+      let previous = [];
+      for (let i = 0; i < groups.length; i++) {
+        const current = [];
+        for (const p of groups[i] || []) {
+          if (p.score < 2600 || p.score < groups[i][0].score * 0.55) continue;
+          let best = {
+            p,
+            i,
+            n: 1,
+            prev: null,
+            quality: Math.log1p(p.score / 1500),
+          };
+          for (const last of previous) {
+            const dx = p.x - last.p.x,
+              dy = p.y - last.p.y,
+              speed = Math.hypot(dx, dy);
+            if (speed > 0.22 * Math.max(w, h)) continue;
+            let penalty = 0;
+            if (last.prev) {
+              const vx = last.p.x - last.prev.p.x,
+                vy = last.p.y - last.prev.p.y;
+              const acc = Math.hypot(dx - vx, dy - vy);
+              if (acc > 7 + 0.32 * (Math.hypot(vx, vy) + speed)) continue;
+              penalty = 0.035 * acc;
+            } else penalty = 0.016 * speed;
+            const quality = last.quality + Math.log1p(p.score / 1500) - penalty;
+            if (quality > best.quality)
+              best = { p, i, n: last.n + 1, prev: last, quality };
+          }
+          current.push(best);
+          if (best.n >= 5) paths.push(best);
+        }
+        previous = current;
+      }
+      const rows = Array(groups.length).fill(null);
+      paths.sort((a, b) => b.quality - a.quality);
+      for (const end of paths) {
+        const chain = [];
+        let total = 0;
+        for (let z = end; z; z = z.prev) {
+          if (rows[z.i]) break;
+          chain.push(z);
+          total += z.p.score;
+        }
+        if (chain.length < 5 || total / chain.length < 2200) continue;
+        const xs = chain.map((z) => z.p.x),
+          ys = chain.map((z) => z.p.y);
+        const extent = Math.hypot(
+          Math.max(...xs) - Math.min(...xs),
+          Math.max(...ys) - Math.min(...ys),
+        );
+        if (extent < (chain.length < 8 ? 0.14 : 0.07) * Math.max(w, h))
+          continue;
+        // Reject paths confined to a small part of the golfer; keep a gap between unrelated tracks.
+        for (const z of chain)
+          rows[z.i] = {
+            x: z.p.x * scaleX,
+            y: z.p.y * scaleY,
+            kind: "검출 후보",
+            source: "motion",
+            segment: end.i,
+          };
+      }
+      return rows;
+    }
+    function detectPhases(boxes,points){
+      const origin=points.find(Boolean);
+      if(!origin) return {};
+      let top=null, best=.62;
+      for(let i=4;i<points.length-4;i++){
+        if(top!=null && i>top+4) break;
+        const a=points[i-4],b=points[i],d=points[i+4];
+        if(!a || !b || !d || origin.y-b.y<c.height*.22) continue;
+        const ux=b.x-a.x,uy=b.y-a.y,vx=d.x-b.x,vy=d.y-b.y;
+        const incoming=Math.hypot(ux,uy),outgoing=Math.hypot(vx,vy);
+        if(Math.min(incoming,outgoing)<c.height*.025) continue;
+        const score=-(ux*vx+uy*vy)/(incoming*outgoing)-.1*Math.abs(incoming-outgoing)/(incoming+outgoing);
+        if(score>best){best=score;top=i;}
+      }
+      if(top==null) return {};
+      const hands=boxes.map(box=>box[2]);
+      const raised=hands.slice(Math.max(0,top-4),top+5).filter(h=>h && h.conf>.25);
+      if(!raised.length) return {top};
+      const high=Math.min(...raised.map(h=>h.y));
+      let low=-Infinity,impact=null;
+      for(let i=top+1;i<hands.length;i++){
+        const h=hands[i];
+        if(!h || h.conf<.25) continue;
+        if(h.y>high+.13*c.height && h.y>low){low=h.y;impact=i;}
+        else if(impact!=null && h.y<low-.045*c.height) return {top,impact};
+      }
+      return {top};
+    }
+    // Only evaluate a gap after two consecutive measured head positions.
+    async function recoverStreaks(points, boxes, phases, w, h) {
+      const scale=w/c.width, size=Math.max(w,h);
+      const hands=boxes.map(box=>box[2]?.conf>.4 ?
+        {x:box[2].x*scale,y:box[2].y*h/c.height}:null);
+      const smallHead=p=>({x:p.x*scale,y:p.y*h/c.height});
+      const angle=(p,g)=>Math.atan2(p.y-g.y,p.x-g.x);
+      const wrap=x=>Math.atan2(Math.sin(x),Math.cos(x));
+      const frames=new Map();
+      async function frameAt(i){
+        if(!frames.has(i)){
+          await seek(stamp(i));
+          sc.drawImage(v,0,0,w,h);
+          frames.set(i,gray(sc.getImageData(0,0,w,h).data,w,h));
+        }
+        return frames.get(i);
+      }
+      const matches=[];
+      for(let i=5;i<points.length;i++){
+        // Never chain across a missing point, or propagate more than two estimates.
+        const a=points[i-2], b=points[i-1];
+        if(points[i] || !a || !b || a.kind==="추정" || !hands[i-2] || !hands[i-1]) continue;
+        if(phases.impact!=null && i>phases.impact) continue;
+        const prev=smallHead(b), prevHand=hands[i-1], oldHand=hands[i-2];
+        const omega=wrap(angle(prev,prevHand)-angle(smallHead(a),oldHand));
+        if(Math.abs(omega)<.12 || Math.abs(omega)>1.75) continue;
+        const radius=Math.hypot(prev.x-prevHand.x,prev.y-prevHand.y);
+        if(radius<size*.065 || radius>size*.48) continue;
+        for(const key of frames.keys()) if(key<i-5) frames.delete(key);
+        const now=await frameAt(i);
+        let hand=hands[i];
+        if(!hand){
+          // Follow a bright glove locally only when the preceding hand was bright.
+          const previous=await frameAt(i-1);
+          function patchMean(img,x,y){
+            let sum=0;
+            for(let dy=-2;dy<=2;dy++) for(let dx=-2;dx<=2;dx++) sum+=img[(y+dy)*w+x+dx];
+            return sum/25;
+          }
+          const ox=Math.round(prevHand.x),oy=Math.round(prevHand.y);
+          if(ox<3 || ox>=w-3 || oy<3 || oy>=h-3 || patchMean(previous,ox,oy)<115) continue;
+          const px=2*prevHand.x-oldHand.x,py=2*prevHand.y-oldHand.y, reach=Math.min(radius*.30,size*.06);
+          let best=-Infinity;
+          for(let y=Math.max(3,Math.ceil(py-reach));y<Math.min(h-3,py+reach);y++){
+            for(let x=Math.max(3,Math.ceil(px-reach));x<Math.min(w-3,px+reach);x++){
+              const dist=Math.hypot(x-px,y-py);
+              if(dist>reach) continue;
+              const val=patchMean(now,x,y)-1.1*dist;
+              if(val>best){best=val;hand={x,y};}
+            }
+          }
+          if(best<115) continue;
+        }
+        let pred=angle(prev,prevHand)+omega;
+        if(b.front){
+          // The leading edge may rotate the search cone slightly; never move the measured center.
+          const lead=wrap(angle(b.front,prevHand)-angle(prev,prevHand));
+          if(lead*omega>0) pred+=Math.sign(lead)*Math.min(.08,Math.abs(lead));
+        }
+        const backgrounds=[];
+        for(const j of [i-5,i-4,i-3]){
+          const data=await frameAt(j);
+          backgrounds.push({data,offset:backgroundShift(now,data,w,h)});
+        }
+        const diff=new Float32Array(w*h);
+        for(let y=6;y<h-6;y++) for(let x=6;x<w-6;x++){
+          const k=y*w+x;
+          const a=backgrounds[0].data[k+backgrounds[0].offset];
+          const b=backgrounds[1].data[k+backgrounds[1].offset];
+          const d=backgrounds[2].data[k+backgrounds[2].offset];
+          diff[k]=now[k]-(a+b+d-Math.min(a,b,d)-Math.max(a,b,d));
+        }
+        const half=Math.max(4,Math.round(radius*.09)), side=Math.max(2,Math.round(radius*.033));
+        const margin=half+side+8;
+        const sample=(x,y)=>diff[Math.round(y)*w+Math.round(x)];
+        let best=0, runner=0, candidate;
+        const peaks=[];
+        for(let y=Math.max(margin,Math.floor(hand.y-radius*1.48));y<Math.min(h-margin,hand.y+radius*1.48);y++){
+          for(let x=Math.max(margin,Math.floor(hand.x-radius*1.48));x<Math.min(w-margin,hand.x+radius*1.48);x++){
+            const rx=x-hand.x,ry=y-hand.y,r=Math.hypot(rx,ry);
+            if(r<radius*.66 || r>radius*1.48)continue;
+            const delta=wrap(Math.atan2(ry,rx)-pred);
+            if(Math.abs(delta)>Math.PI/6) continue;
+            const nx=rx/r,ny=ry/r;
+            let value=0,count=0;
+            for(let t=-half;t<=half;t+=2){
+              const sx=x-ny*t,sy=y+nx*t;
+              value+=sample(sx,sy)-.5*(sample(sx+side*nx,sy+side*ny)+sample(sx-side*nx,sy-side*ny));count++;
+            }
+            const score=Math.abs(value/count)*Math.exp(-.5*(delta/(Math.PI/6))**2);
+            if(score<12) continue;
+            const p={x,y,score,nx,ny,sign:Math.sign(value)};
+            peaks.push(p);
+            if(score>best){best=score;candidate=p;}
+          }
+        }
+        if(!candidate) continue;
+        for(const p of peaks) if(Math.hypot(p.x-candidate.x,p.y-candidate.y)>half*2)runner=Math.max(runner,p.score);
+        if(runner>best*.88) continue;
+        const {x,y,nx,ny,sign}=candidate;
+        let front={x,y};
+        for(let d=1;d<=half*2;d++){
+          const fx=x-Math.sign(omega)*ny*d,fy=y+Math.sign(omega)*nx*d;
+          if(fx<margin || fx>=w-margin || fy<margin || fy>=h-margin)break;
+          if(sign*sample(fx,fy)<Math.max(6,best*.30)) break;
+          front={x:fx,y:fy};
+        }
+        hands[i]=hand;
+        points[i]={x:x/scale,y:y*c.height/h,source:"streak",kind:"추정",front};
+        matches.push(i);
+      }
+      return matches.length;
+    }
+    async function scanMotion(n) {
+      const lag = 3,
+        ring = new Array(2 * lag + 1),
+        groups = new Array(n), boxes=new Array(n);
+      const w = small.width,
+        h = small.height;
+      for (let i = 0; i < n; i++) {
+        state("헤드·샤프트 분석 중 · " + (i+1) + " / " + n);
+        await seek(stamp(i));
+        sc.drawImage(v, 0, 0, w, h);
+        boxes[i]=i%3===0 || i===n-1 ? await clubDetector.detect(v) : [];
+        ring[i % ring.length] = gray(sc.getImageData(0, 0, w, h).data, w, h);
+        if (i >= 2 * lag)
+          groups[i - lag] = movingHeads(
+            ring[(i - 2 * lag) % ring.length],
+            ring[(i - lag) % ring.length],
+            ring[i % ring.length],
+            w,
+            h,
+          );
+      }
+      const motion=selectMotion(groups,w,h,c.width/w,c.height/h);
+      const verified=new Set();
+      for(let i=0;i<n;i++){
+        const head=boxes[i][1],p=motion[i];
+        if(head && head.conf>.35 && p && Math.hypot(head.x-p.x,head.y-p.y)<Math.max(head.w,head.h))verified.add(p.segment);
+      }
+      const fuse=()=>boxes.map(([shaft,head,hand],i)=>{
+        if(head && head.conf>.22 && head.x>=0 && head.y>=0 && head.x<c.width && head.y<c.height)
+          return {x:head.x,y:head.y,kind:'검출 후보',source:'head'};
+        const p=motion[i];
+        if(!p||!verified.has(p.segment))return null;
+        if(hand && Math.hypot(p.x-hand.x,p.y-hand.y)<Math.max(hand.w,hand.h)*1.5)return null;
+        if(shaft && hand && shaft.conf>.35){
+          const ends=[-1,1].flatMap(x=>[-1,1].map(y=>({x:shaft.x+x*shaft.w/2,y:shaft.y+y*shaft.h/2})));
+          ends.sort((a,b)=>Math.hypot(b.x-hand.x,b.y-hand.y)-Math.hypot(a.x-hand.x,a.y-hand.y));
+          if(Math.hypot(ends[0].x-p.x,ends[0].y-p.y)<Math.max(c.width,c.height)*.04)return p;
+        }
+        for(let j=Math.max(0,i-3);j<=Math.min(n-1,i+3);j++)
+          if(boxes[j][1]?.conf>.28 && motion[j]?.segment===p.segment && Math.hypot(motion[j].x-boxes[j][1].x,motion[j].y-boxes[j][1].y)<Math.max(c.width,c.height)*.035)return p;
+        return null;
+      });
+      let points=fuse();
+      const coarseTop=detectPhases(boxes,points).top;
+      if(coarseTop!=null){
+        for(let i=coarseTop+1;i<Math.min(n,coarseTop+17);i++){
+          if(boxes[i].length) continue;
+          state("다운스윙 정밀 분석 · 샘플 "+i);
+          await seek(stamp(i));
+          boxes[i]=await clubDetector.detect(v);
+        }
+        points=fuse();
+      }
+      for(let i=0;i<n;){
+        if(points[i]){i++;continue;}
+        const start=i;
+        while(i<n && !points[i]) i++;
+        const left=points[start-1],right=points[i],count=i-start;
+        if(!left || !right || count>2 || Math.hypot(left.x-right.x,left.y-right.y)>Math.max(c.width,c.height)*.18) continue;
+        for(let j=start;j<i;j++){
+          const t=(j-start+1)/(count+1);
+          points[j]={x:left.x+(right.x-left.x)*t,y:left.y+(right.y-left.y)*t,kind:"추정"};
+        }
+      }
+      const phases=detectPhases(boxes,points);
+      const recovered=await recoverStreaks(points,boxes,phases,w,h);
+      return {points,phases,recovered};
+    }
+    async function track(start, end, dir, out) {
+      const seed = anchors.get(start),
+        w = small.width,
+        h = small.height,
+        k = w / c.width,
+        step = Math.max(1, Math.round(1 / k));
+      let previousImage,
+        ref,
+        full,
+        dx = 0,
+        dy = 0,
+        last = { x: seed.x * k, y: seed.y * k },
+        miss = 0,
+        moving = start > 0;
+      for (let i = start; dir * (end - i) >= 0; i += dir) {
+        if (i % 10 === 0) state("분석 중 · 샘플 " + i);
+        await seek(stamp(i));
+        sc.drawImage(v, 0, 0, w, h);
+        const a = gray(sc.getImageData(0, 0, w, h).data, w, h);
+        const before = previousImage;
+        previousImage = a;
+        if (i === start) {
+          ref = unit(patch(a, w, h, last.x, last.y, 2));
+          fine.width = fine.height = 6 * step + 1;
+          fc.drawImage(
+            v,
+            Math.round(seed.x) - 3 * step,
+            Math.round(seed.y) - 3 * step,
+            fine.width,
+            fine.height,
+            0,
+            0,
+            fine.width,
+            fine.height,
+          );
+          full = unit(
+            patch(
+              gray(
+                fc.getImageData(0, 0, fine.width, fine.height).data,
+                fine.width,
+                fine.height,
+              ),
+              fine.width,
+              fine.height,
+              3 * step,
+              3 * step,
+              step,
+            ),
+          );
+          out[i] = seed;
+          if (!ref || !full) return;
+          continue;
+        }
+        const wide = miss >= 2;
+        let p = find(
+          a,
+          w,
+          h,
+          ref,
+          wide ? w / 2 : last.x + dx,
+          wide ? h / 2 : last.y + dy,
+          wide ? Math.max(w, h) / 2 : 48,
+          wide ? 4 : 2,
+          2,
+        );
+        if (p) p = find(a, w, h, ref, p.x, p.y, 4, 1, 2);
+        // After a jump, a static look-alike in the background is weak evidence.
+        let changed = 0;
+        if (
+          p &&
+          (moving || wide || Math.hypot(p.x - last.x, p.y - last.y) > 8)
+        ) {
+          for (let y = -3; y <= 3; y++)
+            for (let x = -3; x <= 3; x++) {
+              const at = (p.y + y) * w + p.x + x;
+              if (Math.abs(a[at] - before[at]) > 16) changed++;
+            }
+        } else changed = 49;
+        if (!p || changed < 8 || p.s < (wide ? 0.93 : 0.81)) {
+          miss++;
+          dx = dy = 0;
+          continue;
+        }
+        const r = 6 * step + 3,
+          side = 2 * r + 1,
+          ox = Math.max(0, Math.min(c.width - side, Math.round(p.x / k) - r)),
+          oy = Math.max(0, Math.min(c.height - side, Math.round(p.y / k) - r));
+        fine.width = fine.height = side;
+        fc.drawImage(v, ox, oy, side, side, 0, 0, side, side);
+        const tile = gray(fc.getImageData(0, 0, side, side).data, side, side);
+        const q = find(
+          tile,
+          side,
+          side,
+          full,
+          p.x / k - ox,
+          p.y / k - oy,
+          3 * step,
+          1,
+          step,
+        );
+        if (!q || q.s < (wide ? 0.93 : 0.81)) {
+          miss++;
+          dx = dy = 0;
+          continue;
+        }
+        const x = ox + q.x,
+          y = oy + q.y;
+        out[i] = { x, y, kind: "검출 후보", score: Math.min(q.s, p.s) };
+        dx = miss ? 0 : x * k - last.x;
+        dy = miss ? 0 : y * k - last.y;
+        moving ||= Math.hypot(x - seed.x, y - seed.y) * k > 8;
+        last = { x: x * k, y: y * k };
+        miss = 0;
+      }
+    }
+    el("run").onclick = async () => {
+      if (!anchors.size || busy) return;
+      busy = true;
+      picking = false;
+      const started=performance.now();
+      state("추적 중");
+      const back = index,
+        n = Number(slider.max) + 1,
+        keys = [...anchors.keys()].sort((a, b) => a - b),
+        forward = [],
+        reverse = [];
+      rows = [];
+      try {
+        state("모델 준비 중");await clubDetector.prepare();
+        cachedMotion ??= await scanMotion(n);
+        const motion=cachedMotion.points;
+        for (let j = 0; j < keys.length; j++) {
+          const i = keys[j];
+          await track(i, Math.min((keys[j + 1] ?? n) - 1, i + 5), 1, forward);
+          await track(
+            i,
+            Math.max((keys[j - 1] ?? -1) + 1, i - 5),
+            -1,
+            reverse,
+          );
+        }
+        rows = Array.from({ length: n }, (_, i) => {
+          if (anchors.has(i)) return anchors.get(i);
+          if (motion[i]) return motion[i];
+          if(!keys.some(j=>Math.abs(j-i)<=5))return null;
+          const a = forward[i],
+            b = reverse[i];
+          if (a && b && Math.hypot(a.x - b.x, a.y - b.y) > c.width * 0.016)
+            return null;
+          return a && b ? (a.score > b.score ? a : b) : a || b || null;
+        });
+        for (let i = 1; i < n - 1; i++) {
+          const a = rows[i - 1],
+            b = rows[i + 1];
+          if (
+            !rows[i] &&
+            a &&
+            b &&
+            a.kind !== "추정" &&
+            a.segment === b.segment &&
+            Math.hypot(a.x - b.x, a.y - b.y) < c.width * 0.025
+          )
+            rows[i] = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, kind: "추정" };
+        }
+        await go(back);
+        state(
+          "완료 · "+((performance.now()-started)/1000).toFixed(1)+"초 · 전체 " +
+            n +
+            "개 중 기준점 " +
+            anchors.size +
+            "개, 검출 후보 " +
+            rows.filter((p) => p?.kind === "검출 후보").length +
+            "개 · 잔상 복구 후보 "+rows.filter(p=>p?.source==="streak").length+"개",
+        );
+      } catch (e) {
+        rows = [];
+        state(e.message);
+      } finally {
+        busy = false;
+        state();
+      }
+    };
+    function save(blob, name) {
+      const u = URL.createObjectURL(blob),
+        a = document.createElement("a");
+      a.href = u;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+    }
+    el("png").onclick = () => {
+      picking = false;
+      paint();
+      c.toBlob((b) => b && save(b, "clubhead.png"));
+    };
+    el("movie").onclick = async () => {
+      if (busy) return;
+      busy = true;
+      picking = false;
+      state("영상 저장 중");
+      const back = index;
+      let stream, rec, raf;
+      try {
+        await seek(0);
+        index = 0;
+        paint(0);
+        stream = c.captureStream(hz);
+        const preferred = [
+          "video/mp4",
+          "video/webm;codecs=vp9",
+          "video/webm",
+        ].find((m) => MediaRecorder.isTypeSupported(m));
+        rec = preferred
+          ? new MediaRecorder(stream, { mimeType: preferred })
+          : new MediaRecorder(stream);
+        const parts = [];
+        rec.ondataavailable = (e) => parts.push(e.data);
+        const done = new Promise((ok, no) => {
+          rec.onstop = ok;
+          rec.onerror = () => no(Error("녹화 실패"));
+        });
+        rec.start();
+        const draw = () => {
+          index = Math.max(
+            0,
+            Math.min(rows.length - 1, Math.floor(v.currentTime * hz)),
+          );
+          paint(index);
+          if (!v.ended) raf = requestAnimationFrame(draw);
+        };
+        await v.play();
+        draw();
+        await new Promise((ok, no) => {
+          const stop = () => {
+              v.removeEventListener("ended", end);
+              v.removeEventListener("error", fail);
+            },
+            end = () => {
+              stop();
+              ok();
+            },
+            fail = () => {
+              stop();
+              no(Error("영상 재생 오류"));
+            };
+          v.addEventListener("ended", end);
+          v.addEventListener("error", fail);
+          if (v.ended) end();
+        });
+        rec.stop();
+        await done;
+        save(
+          new Blob(parts, { type: rec.mimeType }),
+          "clubhead." + (rec.mimeType.includes("mp4") ? "mp4" : "webm"),
+        );
+        state("영상 저장 완료 · 무음");
+      } catch (e) {
+        state(e.message);
+      } finally {
+        cancelAnimationFrame(raf);
+        if (rec?.state === "recording") rec.stop();
+        stream?.getTracks().forEach((t) => t.stop());
+        v.pause();
+        await go(back);
+        busy = false;
+        state();
+      }
+    };
+    state();
+  </script>
+</html>
