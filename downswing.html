@@ -5,13 +5,38 @@
 <title>다운스윙 정밀 추적 · Golf Coach</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#101917;color:#f0f5ed;font-family:"Malgun Gothic",Roboto,sans-serif}main{max-width:950px;margin:auto;padding:22px 16px 40px}header,.bar,.tools,.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}header{justify-content:space-between;margin-bottom:14px}h1{font-size:clamp(23px,4vw,34px);margin:0}p{line-height:1.55;color:#c6d4ca;margin:8px 0 14px}button,.file,select{background:#243631;color:#eff6ed;border:1px solid #587468;border-radius:7px;padding:9px 12px;font:inherit;cursor:pointer}.file,#run{background:#a5edbc;color:#112c20;border-color:transparent;font-weight:bold}button:disabled,select:disabled{opacity:.43;cursor:default}#view{margin:auto;display:block;width:auto;height:auto;max-width:100%;max-height:54vh;touch-action:manipulation}figure{margin:0;background:#090f0d;min-height:130px;display:grid;align-content:center;border-radius:9px;overflow:hidden}#empty{text-align:center}figure:has(#view:not([hidden])) #empty{display:none}#view[hidden]{display:none}video{display:none}input[type=range]{width:100%;accent-color:#a5edbc;margin:14px 0 4px}input[type=checkbox]{accent-color:#a5edbc}input[type=file]{max-width:100%}.bar{justify-content:space-between}.tools,.actions{margin:12px 0}.readout,output{color:#c6d4ca;font-size:14px;font-variant-numeric:tabular-nums}.actions{border-top:1px solid #41534b;padding-top:12px}.note{font-size:14px}.status{display:block;min-height:1.5em;color:#d3efd9}.legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:13px}.legend span:before{content:"";display:inline-block;vertical-align:middle;width:16px;height:4px;margin-right:5px;background:var(--swatch);border-radius:3px}a{color:#a5edbc}
+  :root {
+    --backswing: #ff7800;
+    --downswing: #45d9ff;
+  }
+  .legend .phase::before {
+    width: 21px;
+    height: 6px;
+    box-shadow: 0 0 6px var(--swatch);
+  }
+  .guide { margin: 0 0 16px; color: #c6d4ca; }
+  .guide summary { width: fit-content; padding: 6px 0; color: #a5edbc; cursor: pointer; }
+  .guide ol { padding-inline-start: 1.5em; margin: 6px 0; }
+  .guide li { margin-bottom: 8px; line-height: 1.55; }
+  .guide strong { color: #f0f5ed; }
 </style>
 <main>
 <header><h1>다운스윙 정밀 추적</h1><label class="file" tabindex="0">원본 영상 열기<input hidden type="file" id="file" accept="video/*"></label></header>
-<p>헤드가 선명한 프레임에서 화면의 헤드 중심을 누르세요. 슬라이더를 임팩트로 옮겨 끝을 지정한 뒤 분석하세요.</p>
+<p>백스윙부터 보려면 출발하는 헤드의 중심을 찍고, 백스윙 톱과 임팩트 프레임을 차례로 지정하세요.</p>
+<details class="guide">
+  <summary>처음 사용하는 분을 위한 단계별 안내</summary>
+  <ol>
+    <li><strong>원본 영상 열기</strong>를 누르세요. 슬라이더로 원하는 장면 가까이 이동한 뒤 <strong>이전 프레임</strong>과 <strong>다음 프레임</strong>으로 한 장씩 맞출 수 있습니다.</li>
+    <li>백스윙을 시작할 때 헤드가 선명한 장면에서 <strong>클럽헤드 중심</strong>을 한 번 누르세요. 노란 원이 기준점이고, 이 프레임이 분석 시작이 됩니다. 처음에는 끝이 약 0.4초 뒤로 잡힙니다.</li>
+    <li>클럽이 올라가다가 내려오기 직전 장면으로 이동해 <strong>현재를 백스윙 톱으로</strong>를 누르세요. 시작부터 톱까지 형광 주황색, 톱을 지나면 형광 하늘색으로 표시합니다. 다운스윙만 분석할 때는 톱 지정을 생략하면 전 구간이 하늘색입니다.</li>
+    <li>헤드가 공에 닿는 장면이나 그 직후로 이동해 <strong>현재를 끝으로</strong>를 누르세요. <strong>선택 구간 분석</strong>을 누르고 <strong>전체 궤적 보기</strong>를 켜면 두 구간을 한 화면에서 볼 수 있습니다.</li>
+    <li><strong>추적이 빗나가면</strong> 해당 프레임에서 <strong>원본에서 검증점 찍기</strong>를 끄고 실제 헤드 중심을 눌러 기준점을 추가한 뒤 다시 분석하세요. 정확도만 확인할 때는 이 옵션을 켜고 기준점이 없는 프레임에서 헤드 중심을 누르세요. 원본을 보며 찍은 검증점으로 적중 수를 계산합니다.</li>
+    <li><strong>사진 저장</strong>은 현재 장면과 표시한 궤적을 PNG로 저장합니다. <strong>구간 영상 저장</strong>은 선택 구간을 따라 궤적이 그려지는 무음 WebM 영상을 저장합니다.</li>
+  </ol>
+</details>
 <video id="video" muted playsinline preload="auto"></video>
 <figure><span id="empty">분석할 스윙 영상을 선택하세요.</span><canvas id="view" hidden></canvas></figure>
-<div class="legend"><span style="--swatch:#ff8a17">백스윙</span><span style="--swatch:#56e4ff">다운스윙</span><span style="--swatch:#ffda4c">직접 찍은 기준점</span></div>
+<div class="legend"><span class="phase" style="--swatch:var(--backswing)">백스윙</span><span class="phase" style="--swatch:var(--downswing)">다운스윙</span><span style="--swatch:#ffda4c">직접 찍은 기준점</span></div>
 <input aria-label="프레임 탐색" type="range" id="timeline" step="1" min="0" max="0" value="0" disabled>
 <div class="bar"><div><button id="prev">이전 프레임</button> <button id="next">다음 프레임</button></div><output id="where"></output></div>
 <div class="tools"><button id="start">현재를 시작으로</button><button id="end">현재를 끝으로</button><button id="top">현재를 백스윙 톱으로</button><button id="remove">현재 기준점 삭제</button></div>
@@ -21,7 +46,6 @@
 <label id="fpsBox" hidden>파일 재생 fps <select id="fps"><option>24</option><option selected>30</option><option>60</option><option>120</option><option>240</option></select></label>
 <div class="actions"><button id="run">선택 구간 분석</button><label><input type="checkbox" id="path" checked> 전체 궤적 보기</label><button id="png">사진 저장</button><button id="movie">구간 영상 저장</button></div>
 <output class="status" id="state" aria-live="polite">영상은 이 기기에서 처리합니다.</output>
-<p class="note">첫 기준점에서 기본 0.4초를 선택합니다. 백스윙까지 포함했다면 톱을 지정하세요. 점이 헤드에서 벗어나면 그 프레임의 헤드를 눌러 기준점을 추가하고 다시 분석하세요.</p>
 </main>
 <script>
 // Image-backed candidates in a stabilized coordinate system. Coordinates refer to
@@ -270,6 +294,11 @@ const el=id=>document.getElementById(id), video=el('video'), canvas=el('view'), 
 const tiny=document.createElement('canvas');
 let timeline=[], anchors=new Map(), result=null, start=null,end=null,swingTop=null,frame=0,busy=false,ready=false,autoClock=false,generation=0,nav=0,url='',rate=30;
 const checks=new Map();
+const phasePalette=getComputedStyle(document.documentElement);
+const strokePhases=[
+  {backswing:true, color:phasePalette.getPropertyValue('--backswing').trim()},
+  {backswing:false, color:phasePalette.getPropertyValue('--downswing').trim()}
+];
 const count=()=>timeline.length;
 function evaluations(){
   const limit=Math.max(canvas.width,canvas.height)/48;
@@ -306,11 +335,11 @@ function draw(imageFrame=frame, trailEnd=Infinity, review=el('review').checked){
   ctx.drawImage(video,0,0,canvas.width,canvas.height);
   const k=Math.max(canvas.width,canvas.height)/960;
   if(result && el('path').checked && !review){
-    ctx.save();ctx.lineWidth=9*k;ctx.lineJoin=ctx.lineCap='round';ctx.shadowBlur=5*k;
-    for(const [color,back] of [['#ff8515',true],['#5ce5ff',false]]){
+    ctx.save();ctx.lineWidth=27*k;ctx.lineJoin=ctx.lineCap='round';ctx.shadowBlur=12*k;
+    for(const {color,backswing} of strokePhases){
       ctx.beginPath();
       for(let i=start+1;i<=Math.min(end,trailEnd);i++){
-        const a=result[i-1],b=result[i]; if(!a||!b||((swingTop!=null&&i<=swingTop)!==back))continue;
+        const a=result[i-1],b=result[i]; if(!a||!b||((swingTop!=null&&i<=swingTop)!==backswing))continue;
         ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);
       }
       ctx.strokeStyle=ctx.shadowColor=color;ctx.stroke();
